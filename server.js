@@ -34,9 +34,18 @@ const validId = id => /^[0-9]{8}-[0-9]{6}-[0-9]{3}$/.test(id);
 const fileOf = id => path.join(CLIPS, `puntazo_${id}.mp4`);
 const infoOf = id => path.join(CLIPS, `puntazo_${id}.json`);
 // Nombre bonito para la descarga (lo manda la app; si no, uno por defecto).
-function nameOf(id) {
-  try { const n = JSON.parse(fs.readFileSync(infoOf(id), 'utf8')).name; if (n) return n; } catch (e) {}
-  return `puntazo_${id}.mp4`;
+function infoRead(id) {
+  try { return JSON.parse(fs.readFileSync(infoOf(id), 'utf8')) || {}; } catch (e) { return {}; }
+}
+function nameOf(id) { return infoRead(id).name || `puntazo_${id}.mp4`; }
+// "Pista 1" -> "pista-1" (para la dirección fija del QR de cada pista)
+function slugify(s) {
+  return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'pista';
+}
+function plain(raw, max) {
+  let n = '';
+  try { n = decodeURIComponent(String(raw || '')); } catch (e) {}
+  return n.replace(/[\u0000-\u001f]+/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 function cleanName(raw) {
   let n = '';
@@ -60,28 +69,74 @@ function send(res, code, type, body, extra = {}) {
   res.end(body);
 }
 
-// Página que ve el jugador en su móvil al escanear el QR.
-function phonePage(id) {
-  const y = id.slice(0, 4), mo = id.slice(4, 6), d = id.slice(6, 8), h = id.slice(9, 11), mi = id.slice(11, 13), s = id.slice(13, 15);
+// Estructura común de las páginas para el móvil.
+function layout(title, body) {
   return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Tu puntazo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title>
 <style>
-:root{--bg:#06141f;--panel:#0c2233;--ink:#f4f8fc;--soft:#8fb0c9;--ball:#dff23a}
+:root{--bg:#06141f;--panel:#0c2233;--line:#1b3b54;--ink:#f4f8fc;--soft:#8fb0c9;--ball:#dff23a}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
-main{max-width:640px;margin:0 auto;padding:16px}
+main{max-width:640px;margin:0 auto;padding:16px 16px 40px}
 .brand{display:inline-block;background:var(--ball);color:#0b1a00;font:italic 800 26px/1 Impact,'Arial Narrow',sans-serif;padding:10px 26px 10px 14px;clip-path:polygon(0 0,100% 0,calc(100% - 12px) 100%,0 100%);letter-spacing:.5px}
-h1{font-size:28px;line-height:1.1;margin:18px 0 4px}p{color:var(--soft);margin:0 0 14px}
+h1{font-size:28px;line-height:1.1;margin:18px 0 4px}h2{font-size:20px;margin:28px 0 10px}p{color:var(--soft);margin:0 0 14px}
 video{width:100%;border-radius:12px;background:#000;display:block}
-a.dl{display:block;text-align:center;background:var(--ball);color:#0b1a00;font-weight:800;font-size:20px;text-decoration:none;padding:16px;border-radius:12px;margin:16px 0 10px}
+a.dl,button.dl{display:block;width:100%;text-align:center;background:var(--ball);color:#0b1a00;font:800 20px system-ui,sans-serif;text-decoration:none;padding:16px;border-radius:12px;margin:16px 0 10px;border:0}
+a.sec{display:block;text-align:center;color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:12px;text-decoration:none;font-weight:600}
 .tip{font-size:14px}
+ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+li a{display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;color:var(--ink);text-decoration:none}
+li b{font-size:22px;font-variant-numeric:tabular-nums}li span{color:var(--ball);font-weight:700}
+.empty{background:var(--panel);border-radius:12px;padding:22px;text-align:center;color:var(--soft)}
 </style></head><body><main>
 <div class="brand">PUNTAZO</div>
+${body}
+</main></body></html>`;
+}
+const IOS_TIP = '<p class="tip">En iPhone: pulsa Descargar, abre la flecha azul de descargas, toca el vídeo y luego Compartir → Guardar vídeo.</p>';
+const hora = id => `${id.slice(9, 11)}:${id.slice(11, 13)}:${id.slice(13, 15)}`;
+const fecha = id => `${id.slice(6, 8)}/${id.slice(4, 6)}/${id.slice(0, 4)}`;
+
+// Página de un clip (la del QR que sale al guardar).
+function phonePage(id) {
+  const info = infoRead(id), slug = info.slug;
+  return layout('Tu puntazo', `
 <h1>¡Aquí está tu puntazo!</h1>
-<p>${esc(`${d}/${mo}/${y} · ${h}:${mi}:${s}`)}</p>
+<p>${esc([info.pista, `${fecha(id)} · ${hora(id)}`].filter(Boolean).join(' · '))}</p>
 <video src="/v/${esc(id)}" controls playsinline preload="metadata"></video>
 <a class="dl" href="/v/${esc(id)}?dl=1" download="${esc(nameOf(id))}">Descargar vídeo</a>
-<p class="tip">En iPhone: pulsa Descargar, abre la flecha azul de descargas, toca el vídeo y luego Compartir → Guardar vídeo.</p>
-</main></body></html>`;
+${IOS_TIP}
+${slug ? `<a class="sec" href="/p/${esc(slug)}">Ver todos los clips de hoy de ${esc(info.pista || 'esta pista')}</a>` : ''}`);
+}
+
+// Clips de hoy de una pista (la del QR fijo impreso en cada pista).
+function clipsOfToday(slug) {
+  const t = new Date(), p = n => String(n).padStart(2, '0');
+  const today = `${t.getFullYear()}${p(t.getMonth() + 1)}${p(t.getDate())}`;
+  let files = [];
+  try { files = fs.readdirSync(CLIPS); } catch (e) {}
+  return files
+    .map(f => (/^puntazo_([0-9]{8}-[0-9]{6}-[0-9]{3})\.mp4$/.exec(f) || [])[1])
+    .filter(id => id && id.startsWith(today) && infoRead(id).slug === slug)
+    .sort().reverse().slice(0, 40);
+}
+function pistaPage(slug) {
+  const ids = clipsOfToday(slug);
+  const pista = ids.length ? infoRead(ids[0]).pista : slug.replace(/-/g, ' ');
+  if (!ids.length) {
+    return layout('Puntazos de hoy', `
+<h1>Puntazos de hoy</h1><p>${esc(pista)}</p>
+<div class="empty">Todavía no hay clips hoy en esta pista.<br>Cuando pulséis el botón, aparecerán aquí.</div>
+<button class="dl" onclick="location.reload()">Actualizar</button>`);
+  }
+  const [last, ...rest] = ids;
+  return layout('Puntazos de hoy', `
+<h1>Puntazos de hoy</h1><p>${esc(pista)} · ${ids.length} clip${ids.length > 1 ? 's' : ''}</p>
+<h2>Último · ${hora(last)}</h2>
+<video src="/v/${last}" controls playsinline preload="metadata"></video>
+<a class="dl" href="/v/${last}?dl=1" download="${esc(nameOf(last))}">Descargar vídeo</a>
+${IOS_TIP}
+${rest.length ? `<h2>Anteriores</h2><ul>${rest.map(id => `<li><a href="/c/${id}"><b>${hora(id)}</b><span>Ver y descargar</span></a></li>`).join('')}</ul>` : ''}
+<button class="dl" onclick="location.reload()">Actualizar</button>`);
 }
 
 // Envía el vídeo con soporte de "Range" (el iPhone lo necesita para reproducir).
@@ -109,6 +164,7 @@ function sendVideo(req, res, id, download) {
 function saveClip(req, res) {
   const id = newId(), tmp = fileOf(id) + '.part';
   const niceName = cleanName(req.headers['x-puntazo-name']);
+  const pista = plain(req.headers['x-puntazo-pista'], 40), club = plain(req.headers['x-puntazo-club'], 60);
   const out = fs.createWriteStream(tmp);
   let size = 0, failed = false;
   req.on('data', chunk => {
@@ -120,7 +176,7 @@ function saveClip(req, res) {
     if (failed) return;
     fs.rename(tmp, fileOf(id), err => {
       if (err) return send(res, 500, 'application/json', '{"error":"save"}');
-      if (niceName) fs.writeFileSync(infoOf(id), JSON.stringify({ name: niceName }));
+      fs.writeFileSync(infoOf(id), JSON.stringify({ name: niceName, pista, club, slug: slugify(pista) }));
       console.log(`Clip guardado: clips/puntazo_${id}.mp4 (${(size / 1e6).toFixed(1)} MB)`);
       send(res, 200, 'application/json', JSON.stringify({ id, url: `${BASE}/c/${id}` }));
     });
@@ -136,11 +192,15 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && p === '/api/info') return send(res, 200, 'application/json', JSON.stringify({ base: BASE }));
   if (req.method === 'POST' && p === '/api/clips') return saveClip(req, res);
+  if (req.method === 'GET' && p === '/api/pista-url') {
+    return send(res, 200, 'application/json', JSON.stringify({ url: `${BASE}/p/${slugify(url.searchParams.get('pista'))}` }));
+  }
   let m;
   if (req.method === 'GET' && (m = /^\/c\/([\w-]+)$/.exec(p)) && validId(m[1])) {
     if (!fs.existsSync(fileOf(m[1]))) return send(res, 404, 'text/html; charset=utf-8', '<h1>Este clip ya no existe</h1>');
     return send(res, 200, 'text/html; charset=utf-8', phonePage(m[1]));
   }
+  if (req.method === 'GET' && (m = /^\/p\/([a-z0-9-]{1,40})$/.exec(p))) return send(res, 200, 'text/html; charset=utf-8', pistaPage(m[1]));
   if (req.method === 'GET' && (m = /^\/v\/([\w-]+)$/.exec(p)) && validId(m[1])) return sendVideo(req, res, m[1], url.searchParams.has('dl'));
   send(res, 404, 'text/plain; charset=utf-8', 'No encontrado');
 });

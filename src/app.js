@@ -279,11 +279,29 @@ $('mode').textContent = SERVER
   : '';
 if (!SERVER) {
   $('modeWarn').hidden = false;
+  $('posterBtn').disabled = true; $('posterBtn').title = 'Abre Puntazo con "Iniciar Puntazo" para usar el QR';
 }
+
+// ---------- Cartel con el QR fijo de la pista (para imprimir) ----------
+$('posterBtn').onclick = async () => {
+  try {
+    const r = await fetch('/api/pista-url?pista=' + encodeURIComponent(cfg.pista || ''));
+    const { url } = await r.json();
+    const q = qrcode(0, 'M'); q.addData(url); q.make();
+    const img = new Image(); img.alt = 'Código QR de la pista'; img.src = q.createDataURL(10, 2);
+    $('posterQR').replaceChildren(img);
+    $('posterPista').textContent = cfg.pista || 'Pista';
+    $('posterClub').textContent = cfg.club || '';
+    $('posterUrl').textContent = url;
+    $('poster').classList.add('show');
+  } catch (e) { toast('No se pudo crear el cartel. ¿Está abierta la ventana negra?'); }
+};
+$('posterClose').onclick = () => $('poster').classList.remove('show');
+$('posterPrint').onclick = () => window.print();
 
 async function upload(c){
   try {
-    const r = await fetch('/api/clips', { method: 'POST', headers: {'Content-Type': 'video/mp4', 'X-Puntazo-Name': encodeURIComponent(fileName(c))}, body: c.blob });
+    const r = await fetch('/api/clips', { method: 'POST', headers: {'Content-Type': 'video/mp4', 'X-Puntazo-Name': encodeURIComponent(fileName(c)), 'X-Puntazo-Pista': encodeURIComponent(c.pista || ''), 'X-Puntazo-Club': encodeURIComponent(c.club || '')}, body: c.blob });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
     c.remote = j.url;

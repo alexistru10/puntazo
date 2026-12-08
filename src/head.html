@@ -85,6 +85,22 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
 .mode{font-size:13px;color:var(--soft);margin-top:10px}
 .warn{background:#ff3b3b;color:#fff;border-radius:12px;padding:14px 18px;margin-bottom:16px;font-weight:600}
 .warn a{color:#fff}
+.btnSec{font:600 15px Inter,sans-serif;background:var(--ball);color:#0b1a00;border:0;border-radius:10px;min-height:44px;padding:0 18px;cursor:pointer;margin-top:12px}
+.btnSec:disabled{opacity:.5;cursor:not-allowed}
+.poster{position:fixed;inset:0;background:rgba(3,10,16,.85);display:none;place-items:center;padding:16px;z-index:10;overflow:auto}
+.poster.show{display:grid}
+.sheet{background:#fff;color:#06141f;width:min(520px,100%);border-radius:18px;padding:28px 28px 22px;text-align:center}
+.sheet .pbrand{display:inline-block;background:var(--ball);color:#0b1a00;font:italic 800 34px/1 'Barlow Condensed',sans-serif;padding:10px 32px 10px 18px;clip-path:polygon(0 0,100% 0,calc(100% - 14px) 100%,0 100%)}
+.sheet h3{font:italic 800 44px/1 'Barlow Condensed',sans-serif;text-transform:uppercase;margin:18px 0 6px}
+.sheet .lead{font-size:18px;margin:0 0 14px;color:#24425a}
+.sheet .pq img{width:100%;max-width:340px;image-rendering:pixelated}
+.sheet .pname{font:800 30px/1.1 'Barlow Condensed',sans-serif;text-transform:uppercase;margin-top:8px}
+.sheet .pclub{color:#24425a}
+.sheet .purl{font-size:12px;color:#5a7286;overflow-wrap:anywhere;margin-top:8px}
+.pacts{display:flex;gap:10px;justify-content:center;margin-top:16px}
+.pacts button{font:600 16px Inter,sans-serif;border:0;border-radius:10px;min-height:44px;padding:0 22px;cursor:pointer;background:#06141f;color:#fff}
+.pacts button.pri{background:var(--ball);color:#0b1a00}
+@media print{body>*{display:none!important}#poster{display:grid!important;position:static;background:#fff;padding:0}.sheet{width:100%;box-shadow:none}.pacts{display:none}.sheet .pbrand{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 @media(max-width:780px){.stage{grid-template-columns:1fr}.side{flex-direction:row;flex-wrap:wrap}#save{width:150px;height:150px;font-size:26px}.meter{flex:1 1 160px}.club{order:3;flex-basis:100%}}
 @media(prefers-reduced-motion:reduce){.live .dot{animation:none}#toast{transition:none}}
 </style>
@@ -128,6 +144,7 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
       <label>Pista<input id="cfgPista" maxlength="20"></label>
     </div>
     <p>Los clips se borran solos a las 24 horas, aquí y en la carpeta "clips".</p>
+    <button class="btnSec" id="posterBtn">Cartel con el QR de esta pista</button>
   </details>
   <div class="mode" id="mode"></div>
 
@@ -135,6 +152,18 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
   <div class="clips" id="clips"></div>
 </main>
 <div id="toast"></div>
+<div class="poster" id="poster" role="dialog" aria-modal="true" aria-label="Cartel QR de la pista">
+  <div class="sheet">
+    <div class="pbrand">PUNTAZO</div>
+    <h3>¿Hiciste un puntazo?</h3>
+    <p class="lead">Escanea con tu móvil y descarga los clips de hoy de esta pista</p>
+    <div class="pq" id="posterQR"></div>
+    <div class="pname" id="posterPista"></div>
+    <div class="pclub" id="posterClub"></div>
+    <div class="purl" id="posterUrl"></div>
+    <div class="pacts"><button class="pri" id="posterPrint">Imprimir</button><button id="posterClose">Cerrar</button></div>
+  </div>
+</div>
 <div class="qr" id="qr" role="dialog" aria-modal="true" aria-labelledby="qrTitle">
   <div class="card">
     <h3 id="qrTitle">¡Llévate tu puntazo!</h3>

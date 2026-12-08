@@ -8,7 +8,8 @@ Prototipo: una cámara graba la pista de pádel sin parar y, al pulsar **¡Punta
 3. Pulsa **¡Puntazo!** (o la barra espaciadora) cuando pase algo bueno.
 4. Sale un **QR**: el jugador lo escanea con su móvil (misma WiFi) y descarga el vídeo.
 5. Después de cada clip hay una pausa de 5 s. Se puede guardar desde el primer segundo (guarda lo grabado hasta ese momento, máximo 50 s).
-6. Los clips quedan en la carpeta `clips` y se borran solos a las 24 horas.
+6. En **Ajustes de la pista → Cartel con el QR de esta pista** se imprime un QR fijo. Al escanearlo, el móvil muestra los clips de hoy de esa pista.
+7. Los clips quedan en la carpeta `clips` y se borran solos a las 24 horas.
 
 También puedes abrir `index.html` directamente, pero entonces no hay QR.
 
