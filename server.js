@@ -221,6 +221,19 @@ function cleanOld() {
 cleanOld();
 setInterval(cleanOld, 30 * 60e3);
 
+// Abre Google Chrome si está instalado; si no, el navegador por defecto.
+function openBrowser(url) {
+  const cp = require('child_process');
+  const env = process.env;
+  const chrome = [
+    path.join(env.ProgramFiles || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+  ].find(p => { try { return fs.statSync(p).isFile(); } catch (e) { return false; } });
+  if (chrome) cp.spawn(chrome, [url], { detached: true, stdio: 'ignore' }).unref();
+  else cp.exec(`start "" ${url}`);
+}
+
 server.listen(PORT, '0.0.0.0', () => {
   console.log('');
   console.log('  PUNTAZO funcionando');
@@ -231,7 +244,7 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`  Los clips se borran solos a las ${BORRAR_HORAS} horas.`);
   console.log('  No cierres esta ventana mientras uses Puntazo.');
   console.log('');
-  if (process.platform === 'win32' && !process.env.PUNTAZO_NO_OPEN) require('child_process').exec(`start "" http://localhost:${PORT}`);
+  if (process.platform === 'win32' && !process.env.PUNTAZO_NO_OPEN) openBrowser(`http://localhost:${PORT}`);
 });
 server.on('error', e => {
   console.error(e.code === 'EADDRINUSE' ? `El puerto ${PORT} ya está en uso. ¿Puntazo ya está abierto en otra ventana?` : e);

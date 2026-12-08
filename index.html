@@ -4491,32 +4491,46 @@ async function startRecording(stream){
   const st = vt.getSettings();
   size = { width: (st.width || 1280) & ~1, height: (st.height || 720) & ~1 };
   const base = { ...size, bitrate: 4_000_000, framerate: 30, latencyMode: 'realtime' };
-  let vCfg;
-  [vCfg, vMux] = await firstSupported([
-    [{...base, codec: 'avc1.42001f', avc: {format: 'avc'}}, 'avc'],
-    [{...base, codec: 'avc1.4d401f', avc: {format: 'avc'}}, 'avc'],
-    [{...base, codec: 'vp09.00.31.08'}, 'vp9'],
-    [{...base, codec: 'av01.0.04M.08'}, 'av1'],
-  ], VideoEncoder);
-  if (!vCfg) throw new Error('codec');
-
-  vEnc = new VideoEncoder({
-    output: (c, meta) => { if (meta && meta.decoderConfig) vMeta = meta; vChunks.push({c, w: performance.now()}); trim(vChunks, true); },
-    error: e => console.error(e)
-  });
-  vEnc.configure(vCfg);
+  // Varias opciones de compresión: si una falla en este PC, se prueba la siguiente.
+  const all = [];
+  for (const hw of ['no-preference', 'prefer-software']) {
+    all.push([{...base, hardwareAcceleration: hw, codec: 'avc1.420028', avc: {format: 'avc'}}, 'avc']);
+    all.push([{...base, hardwareAcceleration: hw, codec: 'avc1.4d4028', avc: {format: 'avc'}}, 'avc']);
+    all.push([{...base, hardwareAcceleration: hw, codec: 'vp09.00.40.08'}, 'vp9']);
+  }
+  const cands = [];
+  for (const c of all) { try { if ((await VideoEncoder.isConfigSupported(c[0])).supported) cands.push(c); } catch(e){} }
+  if (!cands.length) throw new Error('codec');
+  let ci = -1, gotOutput = false, watchdog = null;
+  const nextEncoder = why => {
+    if (why) console.warn('Codificador falló, probando otro:', why);
+    try { if (vEnc && vEnc.state !== 'closed') vEnc.close(); } catch(e){}
+    ci++;
+    if (ci >= cands.length) { vEnc = null; showError('Este PC no consigue comprimir el vídeo. Prueba con Google Chrome actualizado.'); return; }
+    vChunks = []; vMeta = null; gotOutput = false; lastKey = -Infinity;
+    vMux = cands[ci][1];
+    vEnc = new VideoEncoder({
+      output: (c, meta) => { gotOutput = true; if (meta && meta.decoderConfig) vMeta = meta; vChunks.push({c, w: performance.now()}); trim(vChunks, true); },
+      error: e => nextEncoder(e && e.message || String(e))
+    });
+    try { vEnc.configure(cands[ci][0]); } catch (e) { return nextEncoder(e.message); }
+    clearTimeout(watchdog);
+    const mine = ci;
+    watchdog = setTimeout(() => { if (ci === mine && !gotOutput) nextEncoder('sin vídeo tras 4 s'); }, 4000);
+  };
+  let lastKey = -Infinity;
+  nextEncoder();
   const cv = $('view'); cv.width = size.width; cv.height = size.height;
   const ctx = cv.getContext('2d');
-  let lastKey = -Infinity;
   pump(vt, frame => {
     ctx.drawImage(frame, 0, 0, size.width, size.height);
     drawOverlay(ctx, size.width, size.height, new Date());
     const ts = frame.timestamp; frame.close();
-    if (vEnc.encodeQueueSize > 3) return;   // si el PC va lento, salta un fotograma
+    if (!vEnc || vEnc.state !== 'configured' || vEnc.encodeQueueSize > 3) return;   // si el PC va lento, salta un fotograma
     const vf = new VideoFrame(cv, {timestamp: ts});
     const keyFrame = ts - lastKey >= KEY_EVERY;
     if (keyFrame) lastKey = ts;
-    vEnc.encode(vf, {keyFrame});
+    try { vEnc.encode(vf, {keyFrame}); } catch (e) { nextEncoder(e.message); }
     vf.close();
   });
 
@@ -4558,8 +4572,10 @@ function feed(list, add, meta, fallback){
   });
 }
 
+function showError(t){ $('mlbl').textContent = t; toast(t); }
+
 function save(){
-  if (!vChunks.length || !vMeta) return;
+  if (!vChunks.length || !vMeta) { showError('Todavía no hay vídeo grabado. Espera un segundo y vuelve a pulsar.'); return; }
   const target = performance.now() - CLIP*1000;
   // último fotograma clave antes de "hace 30 s" (o el primero que haya)
   let i = -1;
@@ -4586,7 +4602,7 @@ function save(){
     toast('¡Puntazo guardado!');
     cooldown();
   } catch (e) {
-    console.error(e); toast('No se pudo guardar el clip');
+    console.error(e); showError('No se pudo guardar el clip: ' + (e && e.message || e));
   }
 }
 
