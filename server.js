@@ -36,6 +36,8 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 const validId = id => /^[0-9]{8}-[0-9]{6}-[0-9]{3}$/.test(id);
 const fileOf = id => path.join(CLIPS, `puntazo_${id}.mp4`);
 const infoOf = id => path.join(CLIPS, `puntazo_${id}.json`);
+const vertOf = id => path.join(CLIPS, `puntazo_${id}_v.mp4`);
+const vertName = id => nameOf(id).replace(/\.mp4$/i, '') + ' (vertical).mp4';
 // Nombre bonito para la descarga (lo manda la app; si no, uno por defecto).
 function infoRead(id) {
   try { return JSON.parse(fs.readFileSync(infoOf(id), 'utf8')) || {}; } catch (e) { return {}; }
@@ -107,6 +109,7 @@ function phonePage(id) {
 <p>${esc([info.pista, `${fecha(id)} · ${hora(id)}`].filter(Boolean).join(' · '))}</p>
 <video src="/v/${esc(id)}" controls playsinline preload="metadata"></video>
 <a class="dl" href="/v/${esc(id)}?dl=1" download="${esc(nameOf(id))}">Descargar vídeo</a>
+${fs.existsSync(vertOf(id)) ? `<a class="sec" href="/v/${esc(id)}?dl=1&vertical=1" download="${esc(vertName(id))}">Descargar para Instagram / TikTok</a>` : ''}
 ${IOS_TIP}
 ${slug ? `<a class="sec" href="/p/${esc(slug)}">Ver todos los clips de hoy de ${esc(info.pista || 'esta pista')}</a>` : ''}`);
 }
@@ -143,12 +146,12 @@ ${rest.length ? `<h2>Anteriores</h2><ul>${rest.map(id => `<li><a href="/c/${id}"
 }
 
 // Envía el vídeo con soporte de "Range" (el iPhone lo necesita para reproducir).
-function sendVideo(req, res, id, download) {
-  const file = fileOf(id);
+function sendVideo(req, res, id, download, vertical) {
+  const file = vertical ? vertOf(id) : fileOf(id);
   fs.stat(file, (err, st) => {
     if (err) return send(res, 404, 'text/plain; charset=utf-8', 'Clip no encontrado');
     const headers = { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes' };
-    if (download) headers['Content-Disposition'] = disposition(nameOf(id));
+    if (download) headers['Content-Disposition'] = disposition(vertical ? vertName(id) : nameOf(id));
     const m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
     if (m && (m[1] || m[2])) {
       let start = m[1] ? Number(m[1]) : st.size - Number(m[2]);
@@ -198,6 +201,25 @@ function saveClip(req, res) {
   out.on('error', () => { if (!failed) { failed = true; send(res, 500, 'application/json', '{"error":"save"}'); } });
 }
 
+// Versión vertical (Instagram/TikTok) que la app prepara después de guardar el clip.
+function saveVertical(req, res, id) {
+  const tmp = vertOf(id) + '.part', out = fs.createWriteStream(tmp);
+  let size = 0, failed = false;
+  req.on('data', c => { size += c.length; if (size > MAX_BYTES && !failed) { failed = true; out.destroy(); fs.unlink(tmp, () => {}); send(res, 413, 'application/json', '{}'); req.destroy(); } });
+  req.pipe(out);
+  out.on('finish', () => {
+    if (failed) return;
+    fs.rename(tmp, vertOf(id), err => {
+      if (err) return send(res, 500, 'application/json', '{}');
+      console.log(`  Versión vertical lista: clips/puntazo_${id}_v.mp4`);
+      if (!nube) return send(res, 200, 'application/json', '{"ok":true}');
+      nube.uploadVertical(id, vertOf(id), infoRead(id))
+        .then(() => { console.log('  Versión vertical subida a internet.'); send(res, 200, 'application/json', '{"ok":true}'); })
+        .catch(e => { console.log(`  No se pudo subir la versión vertical (${e.message}).`); send(res, 200, 'application/json', '{"ok":false}'); });
+    });
+  });
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
@@ -216,7 +238,8 @@ const server = http.createServer((req, res) => {
     return send(res, 200, 'text/html; charset=utf-8', phonePage(m[1]));
   }
   if (req.method === 'GET' && (m = /^\/p\/([a-z0-9-]{1,40})$/.exec(p))) return send(res, 200, 'text/html; charset=utf-8', pistaPage(m[1]));
-  if (req.method === 'GET' && (m = /^\/v\/([\w-]+)$/.exec(p)) && validId(m[1])) return sendVideo(req, res, m[1], url.searchParams.has('dl'));
+  if (req.method === 'GET' && (m = /^\/v\/([\w-]+)$/.exec(p)) && validId(m[1])) return sendVideo(req, res, m[1], url.searchParams.has('dl'), url.searchParams.has('vertical'));
+  if (req.method === 'POST' && (m = /^\/api\/clips\/([\w-]+)\/vertical$/.exec(p)) && validId(m[1]) && fs.existsSync(fileOf(m[1]))) return saveVertical(req, res, m[1]);
   send(res, 404, 'text/plain; charset=utf-8', 'No encontrado');
 });
 

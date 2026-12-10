@@ -216,7 +216,8 @@ function save(){
     feed(as, (d, t, ts, du, m) => mux.addAudioChunkRaw(d, t, ts, du, m), aMeta, 20000);
     mux.finalize();
     const secs = (vs[vs.length-1].c.timestamp - vs[0].c.timestamp) / 1e6;
-    addClip(new Blob([out.buffer], {type: 'video/mp4'}), secs);
+    const c = addClip(new Blob([out.buffer], {type: 'video/mp4'}), secs);
+    queueVertical(c, { vs, as, vMeta, aMeta, aMux, aInfo, vMux });
     toast('¡Puntazo guardado!');
     cooldown();
   } catch (e) {
@@ -290,7 +291,12 @@ function addClip(blob, secs){
   clips.unshift(c);
   if (db) try { store('readwrite').put(c); } catch(e){}
   render();
-  if (SERVER) upload(c);
+  if (SERVER) c.uploading = upload(c);
+  return c;
+}
+function persist(c){
+  if (!db || !clips.includes(c)) return;
+  try { store('readwrite').put({id: c.id, date: c.date, secs: c.secs, blob: c.blob, club: c.club, pista: c.pista, remote: c.remote, nube: c.nube, sid: c.sid, vblob: c.vblob}); } catch(e){}
 }
 
 // ---------- Compartir por QR (solo si se abrió con "Iniciar Puntazo") ----------
@@ -338,8 +344,8 @@ async function upload(c){
     const r = await fetch('/api/clips', { method: 'POST', headers: {'Content-Type': 'video/mp4', 'X-Puntazo-Name': encodeURIComponent(fileName(c)), 'X-Puntazo-Pista': encodeURIComponent(c.pista || ''), 'X-Puntazo-Club': encodeURIComponent(c.club || '')}, body: c.blob });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
-    c.remote = j.url; c.nube = !!j.nube;
-    if (db && clips.includes(c)) try { store('readwrite').put({id: c.id, date: c.date, secs: c.secs, blob: c.blob, club: c.club, pista: c.pista, remote: c.remote, nube: c.nube}); } catch(e){}
+    c.remote = j.url; c.nube = !!j.nube; c.sid = j.id;
+    persist(c);
     render();
     showQR(j.url, c.nube);
   } catch (e) {
@@ -377,6 +383,103 @@ function fileName(c){
   const parts = ['Puntazo', club, pista, `${d.getDate()} ${MESES[d.getMonth()].toLowerCase()} ${d.getFullYear()} ${pad(d.getHours())}.${pad(d.getMinutes())}.${pad(d.getSeconds())}`];
   return parts.filter(Boolean).join(' - ').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim() + '.' + ext;
 }
+// ---------- Versión vertical para Instagram y TikTok ----------
+// Se hace después de guardar, sin prisa: se descomprime el clip, cada fotograma se coloca
+// en una imagen vertical (vídeo al centro, el mismo vídeo desenfocado de fondo, logo arriba)
+// y se vuelve a comprimir. El sonido es el mismo.
+const VW = 720, VH = 1280;
+let vQueue = Promise.resolve();
+function queueVertical(c, job){
+  if (!window.VideoDecoder) return;
+  c.vbusy = true; render();
+  vQueue = vQueue.then(() => makeVertical(job)).then(async blob => {
+    c.vbusy = false; c.vblob = blob; persist(c); render();
+    if (SERVER) {
+      try { await c.uploading; } catch(e){}
+      if (c.sid) await fetch(`/api/clips/${c.sid}/vertical`, { method: 'POST', headers: {'Content-Type': 'video/mp4'}, body: blob }).catch(() => {});
+    }
+  }).catch(e => { console.error('vertical', e); c.vbusy = false; render(); });
+}
+
+function drawLogo(ctx, cx, y){
+  ctx.save();
+  ctx.font = `italic 800 64px ${COND}`; ctx.textBaseline = 'middle';
+  const tw = ctx.measureText('PUNTAZO').width, r = 26, gap = 18, w = r*2 + gap + tw, x = cx - w/2;
+  ctx.fillStyle = '#dff23a'; ctx.beginPath(); ctx.arc(x + r, y, r, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#0b1a00'; ctx.lineWidth = 3.5; ctx.beginPath();
+  ctx.moveTo(x + r - 13, y - 15); ctx.quadraticCurveTo(x + r - 3, y, x + r - 13, y + 15);
+  ctx.moveTo(x + r + 13, y - 15); ctx.quadraticCurveTo(x + r + 3, y, x + r + 13, y + 15); ctx.stroke();
+  ctx.fillStyle = '#ffffff'; ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 12;
+  ctx.fillText('PUNTAZO', x + r*2 + gap, y + 3);
+  ctx.restore();
+}
+
+async function makeVertical({ vs, as, vMeta: meta, aMeta: am, aMux: amux, aInfo: ai, vMux: vmux }){
+  // Compresor para 720x1280
+  let enc = null, cfg = null;
+  const base = { width: VW, height: VH, bitrate: 4_000_000, framerate: 30 };
+  for (const [c, m] of [[{...base, codec: 'avc1.420028', avc: {format: 'avc'}}, 'avc'], [{...base, codec: 'avc1.4d4028', avc: {format: 'avc'}}, 'avc'], [{...base, codec: 'vp09.00.40.08'}, 'vp9']]) {
+    try { if ((await VideoEncoder.isConfigSupported(c)).supported) { cfg = [c, m]; break; } } catch(e){}
+  }
+  if (!cfg) throw new Error('sin codificador vertical');
+  const outChunks = []; let outMeta = null, encErr = null;
+  enc = new VideoEncoder({ output: (c, m) => { if (m && m.decoderConfig) outMeta = m; outChunks.push({c}); }, error: e => { encErr = e; } });
+  enc.configure(cfg[0]);
+
+  const cv = new OffscreenCanvas(VW, VH), ctx = cv.getContext('2d');
+  const small = new OffscreenCanvas(48, 85), sctx = small.getContext('2d');   // fondo: imagen diminuta ampliada = desenfoque barato
+  const vidH = Math.round(VW * 9 / 16), vidY = Math.round((VH - vidH) / 2);
+  let lastKey = -Infinity, decErr = null;
+  const frames = [];
+  const dec = new VideoDecoder({ output: f => frames.push(f), error: e => { decErr = e; } });
+  dec.configure(meta.decoderConfig);
+
+  const drawFrame = f => {
+    // fondo desenfocado y oscurecido
+    const srcW = f.displayWidth, srcH = f.displayHeight, sw = srcH * 48 / 85;
+    sctx.drawImage(f, (srcW - sw) / 2, 0, sw, srcH, 0, 0, 48, 85);
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(small, 0, 0, VW, VH);
+    ctx.fillStyle = 'rgba(4,12,20,.55)'; ctx.fillRect(0, 0, VW, VH);
+    // vídeo centrado, con un filo fino
+    ctx.drawImage(f, 0, vidY, VW, vidH);
+    ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.fillRect(0, vidY - 2, VW, 2); ctx.fillRect(0, vidY + vidH, VW, 2);
+    // solo el logo arriba: el marcador ya va dentro del vídeo
+    drawLogo(ctx, VW / 2, vidY / 2 + 10);
+    const vf = new VideoFrame(cv, { timestamp: f.timestamp, duration: f.duration || undefined });
+    const keyFrame = f.timestamp - lastKey >= 1e6; if (keyFrame) lastKey = f.timestamp;
+    enc.encode(vf, { keyFrame }); vf.close(); f.close();
+  };
+  const pumpOut = async () => {
+    while (frames.length) {
+      while (enc.encodeQueueSize > 4) await new Promise(r => setTimeout(r, 5));
+      drawFrame(frames.shift());
+    }
+  };
+  for (const x of vs) {
+    if (decErr || encErr) throw (decErr || encErr);
+    while (dec.decodeQueueSize > 6) { await pumpOut(); await new Promise(r => setTimeout(r, 5)); }
+    dec.decode(x.c);
+    await pumpOut();
+  }
+  await dec.flush(); await pumpOut(); dec.close();
+  await enc.flush(); enc.close();
+  if (decErr || encErr) throw (decErr || encErr);
+  if (!outChunks.length || !outMeta) throw new Error('vertical vacío');
+
+  const out = new Mp4Muxer.ArrayBufferTarget();
+  const mux = new Mp4Muxer.Muxer({
+    target: out,
+    video: { codec: cfg[1], width: VW, height: VH },
+    audio: as.length ? { codec: amux, sampleRate: ai.sampleRate, numberOfChannels: ai.numberOfChannels } : undefined,
+    fastStart: 'in-memory', firstTimestampBehavior: 'offset'
+  });
+  feed(outChunks, (d, t, ts, du, m) => mux.addVideoChunkRaw(d, t, ts, du, m), outMeta, 33333);
+  feed(as, (d, t, ts, du, m) => mux.addAudioChunkRaw(d, t, ts, du, m), am, 20000);
+  mux.finalize();
+  return new Blob([out.buffer], {type: 'video/mp4'});
+}
+
 function render(){
   const box = $('clips');
   $('count').textContent = clips.length ? `${clips.length} guardado${clips.length>1?'s':''}` : '';
@@ -396,6 +499,13 @@ function render(){
     const dl = document.createElement('a'); dl.href = c.url; dl.download = fileName(c); dl.textContent = 'Descargar';
     const del = document.createElement('button'); del.textContent = 'Borrar'; del.onclick = () => delClip(c.id);
     a.append(dl);
+    if (c.vblob) {
+      if (!c.vurl) c.vurl = URL.createObjectURL(c.vblob);
+      const vl = document.createElement('a'); vl.href = c.vurl; vl.download = fileName(c).replace(/\.mp4$/, ' (vertical).mp4'); vl.textContent = 'Vertical'; vl.title = 'Versión vertical para Instagram y TikTok';
+      a.append(vl);
+    } else if (c.vbusy) {
+      const vb = document.createElement('span'); vb.className = 'vbusy'; vb.textContent = 'Vertical…'; a.append(vb);
+    }
     if (c.remote) { const qb = document.createElement('button'); qb.className = 'qrb'; qb.textContent = 'QR'; qb.onclick = () => showQR(c.remote, c.nube); a.append(qb); }
     a.append(del); b.append(m, a); el.append(v, b); box.append(el);
   });

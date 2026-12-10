@@ -83,7 +83,7 @@ function createNube({ root, log = console.log }) {
   // index.json de cada pista: lo que lee la página pública para mostrar los clips.
   async function publishIndex(slug) {
     const list = entries.filter(e => e.slug === slug).sort((a, b) => (a.id < b.id ? 1 : -1))
-      .map(({ id, pista, club, name }) => ({ id, pista, club, name, path: `${slug}/${id}.mp4` }));
+      .map(({ id, pista, club, name, v }) => ({ id, pista, club, name, path: `${slug}/${id}.mp4`, ...(v ? { vertical: `${slug}/${id}_v.mp4` } : {}) }));
     await putFile(`${slug}/index.json`, JSON.stringify({ actualizado: new Date().toISOString(), clips: list }), 'application/json');
   }
 
@@ -96,11 +96,19 @@ function createNube({ root, log = console.log }) {
     return clipUrl(slug, id);
   }
 
+  async function uploadVertical(id, file, info) {
+    const e = entries.find(x => x.id === id);
+    if (!e) throw new Error('el clip normal aún no está en internet');
+    await putFile(`${e.slug}/${id}_v.mp4`, fs.readFileSync(file), 'video/mp4');
+    e.v = true; saveIndex();
+    await publishIndex(e.slug);
+  }
+
   async function cleanOld() {
     const limit = Date.now() - cfg.dias * 864e5;
     const old = entries.filter(e => e.at < limit);
     if (!old.length) return;
-    const r = await request(cfg, 'DELETE', `/storage/v1/object/${BUCKET}`, JSON.stringify({ prefixes: old.map(e => `${e.slug}/${e.id}.mp4`) }), { 'Content-Type': 'application/json' });
+    const r = await request(cfg, 'DELETE', `/storage/v1/object/${BUCKET}`, JSON.stringify({ prefixes: old.flatMap(e => [`${e.slug}/${e.id}.mp4`, ...(e.v ? [`${e.slug}/${e.id}_v.mp4`] : [])]) }), { 'Content-Type': 'application/json' });
     if (r.status >= 300) throw new Error(`borrado rechazado (${r.status})`);
     entries = entries.filter(e => e.at >= limit);
     saveIndex();
@@ -108,7 +116,7 @@ function createNube({ root, log = console.log }) {
     log(`  Internet: borrados ${old.length} clips de más de ${cfg.dias} días.`);
   }
 
-  return { cfg, ensureBucket, upload, cleanOld, pistaUrl, status: { ok: false, msg: 'conectando…' } };
+  return { cfg, ensureBucket, upload, uploadVertical, cleanOld, pistaUrl, status: { ok: false, msg: 'conectando…' } };
 }
 
 module.exports = { createNube };

@@ -16,6 +16,9 @@ También puedes abrir `index.html` directamente, pero entonces no hay QR.
 ## Clips en internet (opcional)
 Si existe `puntazo-config.txt` (copia de `puntazo-config.ejemplo.txt` con la URL y la clave `service_role` de un proyecto de [Supabase](https://supabase.com)), cada clip se sube a Supabase Storage y los QR abren la página pública `docs/p/` (GitHub Pages). Así se descargan con datos móviles, desde cualquier sitio, durante 7 días. La clave se queda en la computadora; nunca se sube a GitHub.
 
+## Versión vertical
+Después de guardar, la app prepara sola una versión vertical (720x1280) para Instagram y TikTok: el vídeo al centro, el mismo vídeo desenfocado de fondo y el logo arriba. Se descarga con el botón "Descargar para Instagram / TikTok".
+
 ## Botón físico
 Sirve cualquier presentador de diapositivas o control de selfie Bluetooth: la app guarda con barra espaciadora, Avanzar/Retroceder página, flechas, Enter, F5, B o las teclas de volumen.
 

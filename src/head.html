@@ -66,7 +66,8 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
 .clip .meta{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px}
 .clip .num{font:italic 800 24px/1 'Barlow Condensed',sans-serif;color:var(--ball)}
 .clip .when{font-size:14px;color:var(--soft);text-align:right}
-.acts{display:flex;gap:8px}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+.acts a{flex:1 1 40%;padding:0 10px}
 .acts a,.acts button{flex:1;display:grid;place-items:center;min-height:44px;border-radius:10px;font:600 15px Inter,sans-serif;text-decoration:none;cursor:pointer}
 .acts a{background:var(--ink);color:var(--bg)}
 .acts button{flex:0 0 auto;padding:0 14px;background:transparent;color:var(--soft);border:1px solid var(--line)}
@@ -81,6 +82,7 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
 .qr .url{font-size:13px;color:#3b5870;overflow-wrap:anywhere;margin:10px 0}
 .qr button{font:600 16px Inter,sans-serif;background:#06141f;color:var(--ink);border:0;border-radius:10px;min-height:44px;padding:0 22px;cursor:pointer}
 .qr .count{font-size:13px;color:#3b5870;margin-top:8px}
+.acts .vbusy{flex:0 0 auto;display:grid;place-items:center;padding:0 10px;font-size:13px;color:var(--soft)}
 .acts .qrb{flex:0 0 auto;padding:0 14px;background:var(--ball);color:#0b1a00;border:0}
 .mode{font-size:13px;color:var(--soft);margin-top:10px}
 .warn{background:#ff3b3b;color:#fff;border-radius:12px;padding:14px 18px;margin-bottom:16px;font-weight:600}
