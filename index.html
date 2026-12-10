@@ -4683,10 +4683,13 @@ async function nubeInfo(){
   if (!SERVER) return;
   try {
     const j = await (await fetch('/api/info')).json(), n = j.nube || {};
+    const wait = /conectando/.test(n.msg || '');
     $('mode').textContent = n.ok
       ? 'Internet: conectado. Los QR funcionan desde cualquier sitio, también con datos móviles.'
+      : wait ? 'Internet: conectando… (tarda unos segundos al abrir Puntazo)'
       : `Internet: NO conectado (${n.msg || 'sin configurar'}). Los QR solo funcionan con el móvil en la misma WiFi.`;
-    $('mode').style.color = n.ok ? '' : '#ffb4b4';
+    $('mode').style.color = n.ok || wait ? '' : '#ffb4b4';
+    if (wait) setTimeout(nubeInfo, 2000);
   } catch (e) {}
 }
 nubeInfo(); setInterval(nubeInfo, 15000);
