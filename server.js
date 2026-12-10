@@ -12,7 +12,9 @@ const CLIPS = path.join(ROOT, 'clips');
 const MAX_BYTES = 300 * 1024 * 1024;
 const BORRAR_HORAS = Number(process.env.PUNTAZO_HORAS) || 24;   // los clips se borran solos pasadas estas horas
 fs.mkdirSync(CLIPS, { recursive: true });
-const nube = require('./nube').createNube({ root: ROOT });   // null si no hay puntazo-config.txt
+const nubeOrError = require('./nube').createNube({ root: ROOT });
+const nube = nubeOrError.error ? null : nubeOrError;   // null si no hay internet configurado
+const nubeStatus = nube ? nube.status : { ok: false, msg: nubeOrError.error };
 
 // La IP de esta computadora en la WiFi (evita adaptadores virtuales).
 function lanIPs() {
@@ -184,9 +186,11 @@ function saveClip(req, res) {
       const info = infoRead(id);
       nube.upload(id, fileOf(id), info).then(url => {
         console.log(`  Subido a internet: ${url}`);
+        nubeStatus.ok = true; nubeStatus.msg = 'conectado';
         send(res, 200, 'application/json', JSON.stringify({ id, url, nube: true }));
       }).catch(e => {
         console.log(`  No se pudo subir a internet (${e.message}). El QR usará la WiFi.`);
+        nubeStatus.ok = false; nubeStatus.msg = `falló la subida: ${e.message}`;
         send(res, 200, 'application/json', JSON.stringify({ id, url: local, nube: false }));
       });
     });
@@ -200,7 +204,7 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
     return fs.readFile(path.join(ROOT, 'index.html'), (err, buf) => err ? send(res, 500, 'text/plain', 'Falta index.html') : send(res, 200, 'text/html; charset=utf-8', buf));
   }
-  if (req.method === 'GET' && p === '/api/info') return send(res, 200, 'application/json', JSON.stringify({ base: BASE }));
+  if (req.method === 'GET' && p === '/api/info') return send(res, 200, 'application/json', JSON.stringify({ base: BASE, nube: nubeStatus }));
   if (req.method === 'POST' && p === '/api/clips') return saveClip(req, res);
   if (req.method === 'GET' && p === '/api/pista-url') {
     const slug = slugify(url.searchParams.get('pista'));
@@ -233,8 +237,10 @@ cleanOld();
 setInterval(cleanOld, 30 * 60e3);
 if (nube) {
   const cleanNube = () => nube.cleanOld().catch(e => console.log(`  Internet: no se pudo borrar lo viejo (${e.message})`));
-  nube.ensureBucket().then(() => { console.log('  Internet: conectado. Los QR funcionan desde cualquier sitio.'); cleanNube(); })
-    .catch(e => console.log(`  Internet: ${e.message}. Revisa puntazo-config.txt.`));
+  nube.ensureBucket().then(() => { nubeStatus.ok = true; nubeStatus.msg = 'conectado'; console.log('  Internet: conectado. Los QR funcionan desde cualquier sitio.'); cleanNube(); })
+    .catch(e => { nubeStatus.ok = false; nubeStatus.msg = e.message; console.log(`  Internet: NO conectado (${e.message}). Revisa puntazo-config.txt.`); });
+} else {
+  console.log(`  Internet: no activado (${nubeStatus.msg}). Los QR solo funcionan en la misma WiFi.`);
   setInterval(cleanNube, 60 * 60e3);
 }
 

@@ -8,17 +8,26 @@ const http = require('http');
 
 const BUCKET = 'clips';
 
+// Lee puntazo-config.txt. Devuelve {error} con el motivo en palabras sencillas si algo falta.
 function readConfig(file) {
   const cfg = {};
   let text = '';
-  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return null; }
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return { error: 'no existe el archivo puntazo-config.txt' }; }
+  text = text.replace(/^\uFEFF/, '');
   for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/.exec(line);
-    if (m && !line.trim().startsWith('#')) cfg[m[1]] = m[2];
+    if (line.trim().startsWith('#')) continue;
+    const m = /^\s*([A-Za-z_]+)\s*[=:]\s*(.*?)\s*$/.exec(line);
+    if (m) cfg[m[1].toUpperCase()] = m[2].replace(/^["'<]+|["'>]+$/g, '').trim();
   }
-  const url = (cfg.SUPABASE_URL || '').replace(/\/+$/, '');
-  const key = cfg.SUPABASE_CLAVE || cfg.SUPABASE_SERVICE_KEY || '';
-  if (!/^https?:\/\/[^/]+$/.test(url) || key.length < 20 || /PEGA_AQUI/.test(url + key)) return null;
+  const rawUrl = cfg.SUPABASE_URL || '', key = (cfg.SUPABASE_CLAVE || cfg.SUPABASE_SERVICE_KEY || '').replace(/\s+/g, '');
+  if (!rawUrl || /PEGA_AQUI/.test(rawUrl)) return { error: 'falta pegar la Project URL en puntazo-config.txt' };
+  if (!key || /PEGA_AQUI/.test(key)) return { error: 'falta pegar la clave service_role en puntazo-config.txt' };
+  let url;
+  try { url = new URL(/^https?:\/\//.test(rawUrl) ? rawUrl : 'https://' + rawUrl).origin; } catch (e) { return { error: 'la Project URL no parece una dirección (debe ser como https://xxxx.supabase.co)' }; }
+  if (key.length < 30) return { error: 'la clave parece incompleta: copia la clave service_role entera' };
+  if (/^sb_publishable_/.test(key) || /anon/i.test(Buffer.from((key.split('.')[1] || ''), 'base64').toString('utf8'))) {
+    return { error: 'pegaste la clave pública (anon/publishable); hace falta la clave service_role (secreta)' };
+  }
   const host = new URL(url).hostname;
   return {
     url, key,
@@ -34,7 +43,8 @@ function request(cfg, method, urlPath, body, headers = {}) {
     const lib = u.protocol === 'http:' ? http : https;
     const req = lib.request(u, {
       method,
-      headers: { Authorization: `Bearer ${cfg.key}`, apikey: cfg.key, ...headers, ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}) },
+      // Las claves nuevas (sb_secret_...) van solo en "apikey"; las clásicas (JWT) también en Authorization.
+      headers: { ...(cfg.key.startsWith('sb_') ? {} : { Authorization: `Bearer ${cfg.key}` }), apikey: cfg.key, ...headers, ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}) },
       timeout: 120000,
     }, res => {
       const chunks = [];
@@ -50,7 +60,7 @@ function request(cfg, method, urlPath, body, headers = {}) {
 
 function createNube({ root, log = console.log }) {
   const cfg = readConfig(path.join(root, 'puntazo-config.txt'));
-  if (!cfg) return null;
+  if (cfg.error) return { error: cfg.error };
   const indexFile = path.join(root, 'clips', 'nube.json');
   let entries = [];
   try { entries = JSON.parse(fs.readFileSync(indexFile, 'utf8')); } catch (e) {}
@@ -61,6 +71,7 @@ function createNube({ root, log = console.log }) {
 
   async function ensureBucket() {
     const r = await request(cfg, 'POST', '/storage/v1/bucket', JSON.stringify({ id: BUCKET, name: BUCKET, public: true }), { 'Content-Type': 'application/json' });
+    if (r.status === 401 || r.status === 403 || /signature|Invalid Compact JWS|invalid api key|Unauthorized/i.test(r.text)) throw new Error(`Supabase no acepta la clave (${r.status}): revisa que sea la service_role completa`);
     if (r.status >= 300 && !/already exists|Duplicate|409/i.test(r.text + r.status)) throw new Error(`no se pudo preparar el almacén (${r.status}): ${r.text.slice(0, 200)}`);
   }
 
@@ -97,7 +108,7 @@ function createNube({ root, log = console.log }) {
     log(`  Internet: borrados ${old.length} clips de más de ${cfg.dias} días.`);
   }
 
-  return { cfg, ensureBucket, upload, cleanOld, pistaUrl };
+  return { cfg, ensureBucket, upload, cleanOld, pistaUrl, status: { ok: false, msg: 'conectando…' } };
 }
 
 module.exports = { createNube };

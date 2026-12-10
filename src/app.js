@@ -295,9 +295,19 @@ function addClip(blob, secs){
 
 // ---------- Compartir por QR (solo si se abrió con "Iniciar Puntazo") ----------
 const SERVER = location.protocol === 'http:' || location.protocol === 'https:';
-$('mode').textContent = SERVER
-  ? 'Los clips se comparten por QR con los móviles conectados a la misma WiFi.'
-  : '';
+$('mode').textContent = '';
+// Estado de la conexión a internet (Supabase), visible en la pantalla.
+async function nubeInfo(){
+  if (!SERVER) return;
+  try {
+    const j = await (await fetch('/api/info')).json(), n = j.nube || {};
+    $('mode').textContent = n.ok
+      ? 'Internet: conectado. Los QR funcionan desde cualquier sitio, también con datos móviles.'
+      : `Internet: NO conectado (${n.msg || 'sin configurar'}). Los QR solo funcionan con el móvil en la misma WiFi.`;
+    $('mode').style.color = n.ok ? '' : '#ffb4b4';
+  } catch (e) {}
+}
+nubeInfo(); setInterval(nubeInfo, 15000);
 if (!SERVER) {
   $('modeWarn').hidden = false;
   $('posterBtn').disabled = true; $('posterBtn').title = 'Abre Puntazo con "Iniciar Puntazo" para usar el QR';
