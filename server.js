@@ -12,6 +12,7 @@ const CLIPS = path.join(ROOT, 'clips');
 const MAX_BYTES = 300 * 1024 * 1024;
 const BORRAR_HORAS = Number(process.env.PUNTAZO_HORAS) || 24;   // los clips se borran solos pasadas estas horas
 fs.mkdirSync(CLIPS, { recursive: true });
+const nube = require('./nube').createNube({ root: ROOT });   // null si no hay puntazo-config.txt
 
 // La IP de esta computadora en la WiFi (evita adaptadores virtuales).
 function lanIPs() {
@@ -178,7 +179,16 @@ function saveClip(req, res) {
       if (err) return send(res, 500, 'application/json', '{"error":"save"}');
       fs.writeFileSync(infoOf(id), JSON.stringify({ name: niceName, pista, club, slug: slugify(pista) }));
       console.log(`Clip guardado: clips/puntazo_${id}.mp4 (${(size / 1e6).toFixed(1)} MB)`);
-      send(res, 200, 'application/json', JSON.stringify({ id, url: `${BASE}/c/${id}` }));
+      const local = `${BASE}/c/${id}`;
+      if (!nube) return send(res, 200, 'application/json', JSON.stringify({ id, url: local }));
+      const info = infoRead(id);
+      nube.upload(id, fileOf(id), info).then(url => {
+        console.log(`  Subido a internet: ${url}`);
+        send(res, 200, 'application/json', JSON.stringify({ id, url, nube: true }));
+      }).catch(e => {
+        console.log(`  No se pudo subir a internet (${e.message}). El QR usará la WiFi.`);
+        send(res, 200, 'application/json', JSON.stringify({ id, url: local, nube: false }));
+      });
     });
   });
   out.on('error', () => { if (!failed) { failed = true; send(res, 500, 'application/json', '{"error":"save"}'); } });
@@ -193,7 +203,8 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && p === '/api/info') return send(res, 200, 'application/json', JSON.stringify({ base: BASE }));
   if (req.method === 'POST' && p === '/api/clips') return saveClip(req, res);
   if (req.method === 'GET' && p === '/api/pista-url') {
-    return send(res, 200, 'application/json', JSON.stringify({ url: `${BASE}/p/${slugify(url.searchParams.get('pista'))}` }));
+    const slug = slugify(url.searchParams.get('pista'));
+    return send(res, 200, 'application/json', JSON.stringify({ url: nube ? nube.pistaUrl(slug) : `${BASE}/p/${slug}`, nube: !!nube }));
   }
   let m;
   if (req.method === 'GET' && (m = /^\/c\/([\w-]+)$/.exec(p)) && validId(m[1])) {
@@ -213,13 +224,19 @@ function cleanOld() {
     for (const f of files) {
       const full = path.join(CLIPS, f);
       fs.stat(full, (e, st) => {
-        if (!e && st.isFile() && st.mtimeMs < limit) fs.unlink(full, () => console.log(`Clip borrado por antiguo: ${f}`));
+        if (!e && st.isFile() && f !== 'nube.json' && st.mtimeMs < limit) fs.unlink(full, () => console.log(`Clip borrado por antiguo: ${f}`));
       });
     }
   });
 }
 cleanOld();
 setInterval(cleanOld, 30 * 60e3);
+if (nube) {
+  const cleanNube = () => nube.cleanOld().catch(e => console.log(`  Internet: no se pudo borrar lo viejo (${e.message})`));
+  nube.ensureBucket().then(() => { console.log('  Internet: conectado. Los QR funcionan desde cualquier sitio.'); cleanNube(); })
+    .catch(e => console.log(`  Internet: ${e.message}. Revisa puntazo-config.txt.`));
+  setInterval(cleanNube, 60 * 60e3);
+}
 
 // Abre Google Chrome si está instalado; si no, el navegador por defecto.
 function openBrowser(url) {

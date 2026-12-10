@@ -133,7 +133,7 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
     <div class="side">
       <button id="save" disabled>¡Puntazo!<small>Guarda los últimos 50 s</small></button>
       <div class="meter"><div class="track"><div class="fill" id="fill"></div></div><div class="lbl" id="mlbl">Esperando cámara</div></div>
-      <div class="hint">También con la barra espaciadora</div>
+      <div class="hint">También con la barra espaciadora o un botón inalámbrico</div>
     </div>
   </div>
 
@@ -167,7 +167,7 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
 <div class="qr" id="qr" role="dialog" aria-modal="true" aria-labelledby="qrTitle">
   <div class="card">
     <h3 id="qrTitle">¡Llévate tu puntazo!</h3>
-    <p>Escanea con la cámara del móvil (misma WiFi)</p>
+    <p id="qrHint">Escanea con la cámara del móvil</p>
     <div class="code" id="qrCode"></div>
     <div class="url" id="qrUrl"></div>
     <button id="qrClose">Cerrar</button>

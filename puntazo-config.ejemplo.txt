@@ -1,0 +1,11 @@
+# Configuración de Puntazo para subir los clips a internet (Supabase).
+# 1. Copia este archivo y llámalo puntazo-config.txt (en la misma carpeta).
+# 2. En supabase.com, abre tu proyecto y entra en Project Settings → API (o "API Keys").
+# 3. Pega abajo la "Project URL" y la clave "service_role" (secreta: no la compartas con nadie).
+# 4. Cierra la ventana negra y vuelve a abrir "Iniciar Puntazo".
+
+SUPABASE_URL = PEGA_AQUI_LA_PROJECT_URL
+SUPABASE_CLAVE = PEGA_AQUI_LA_CLAVE_SERVICE_ROLE
+
+# Días que los clips se quedan en internet antes de borrarse solos
+DIAS_EN_INTERNET = 7

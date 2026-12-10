@@ -13,6 +13,12 @@ Prototipo: una cámara graba la pista de pádel sin parar y, al pulsar **¡Punta
 
 También puedes abrir `index.html` directamente, pero entonces no hay QR.
 
+## Clips en internet (opcional)
+Si existe `puntazo-config.txt` (copia de `puntazo-config.ejemplo.txt` con la URL y la clave `service_role` de un proyecto de [Supabase](https://supabase.com)), cada clip se sube a Supabase Storage y los QR abren la página pública `docs/p/` (GitHub Pages). Así se descargan con datos móviles, desde cualquier sitio, durante 7 días. La clave se queda en la computadora; nunca se sube a GitHub.
+
+## Botón físico
+Sirve cualquier presentador de diapositivas o control de selfie Bluetooth: la app guarda con barra espaciadora, Avanzar/Retroceder página, flechas, Enter, F5, B o las teclas de volumen.
+
 ## Cómo funciona
 - Un solo codificador de vídeo (WebCodecs) comprime cada fotograma con el marcador dibujado encima.
 - Se guardan en memoria los últimos ~54 s; al pulsar se arma un MP4 con [mp4-muxer](https://github.com/Vanilagy/mp4-muxer) (licencia MIT).

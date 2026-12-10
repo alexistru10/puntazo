@@ -257,12 +257,17 @@ function cooldown(){
 }
 
 $('save').onclick = () => { save(); $('save').blur(); };
+// Teclas que mandan los botones físicos: barra espaciadora, presentadores de diapositivas
+// (avanzar/retroceder página, flechas, F5, pantalla negra) y controles de selfie (volumen, Enter).
+const BUTTON_KEYS = new Set(['Space', 'PageDown', 'PageUp', 'ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Enter', 'NumpadEnter', 'F5', 'KeyB', 'Period', 'AudioVolumeUp', 'AudioVolumeDown', 'MediaPlayPause', 'MediaTrackNext']);
+const BUTTON_NAMES = new Set(['AudioVolumeUp', 'AudioVolumeDown', 'MediaPlayPause', 'MediaTrackNext', 'VolumeUp', 'VolumeDown']);
+const isButton = e => !e.ctrlKey && !e.altKey && !e.metaKey && (BUTTON_KEYS.has(e.code) || BUTTON_NAMES.has(e.key));
 const typing = e => e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
 document.addEventListener('keydown', e => {
-  if (e.code === 'Space' && !typing(e)) { e.preventDefault(); if (!e.repeat && !$('save').disabled) save(); }
+  if (isButton(e) && !typing(e)) { e.preventDefault(); if (!e.repeat && !$('save').disabled) save(); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') hideQR(); });
-document.addEventListener('keyup', e => { if (e.code === 'Space' && !typing(e)) e.preventDefault(); });
+document.addEventListener('keyup', e => { if (isButton(e) && !typing(e)) e.preventDefault(); });
 
 let tt;
 function toast(t){ const el = $('toast'); el.textContent = t; el.classList.add('show'); clearTimeout(tt); tt = setTimeout(() => el.classList.remove('show'), 2600); }
@@ -320,17 +325,18 @@ async function upload(c){
     const r = await fetch('/api/clips', { method: 'POST', headers: {'Content-Type': 'video/mp4', 'X-Puntazo-Name': encodeURIComponent(fileName(c)), 'X-Puntazo-Pista': encodeURIComponent(c.pista || ''), 'X-Puntazo-Club': encodeURIComponent(c.club || '')}, body: c.blob });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
-    c.remote = j.url;
-    if (db && clips.includes(c)) try { store('readwrite').put({id: c.id, date: c.date, secs: c.secs, blob: c.blob, club: c.club, pista: c.pista, remote: c.remote}); } catch(e){}
+    c.remote = j.url; c.nube = !!j.nube;
+    if (db && clips.includes(c)) try { store('readwrite').put({id: c.id, date: c.date, secs: c.secs, blob: c.blob, club: c.club, pista: c.pista, remote: c.remote, nube: c.nube}); } catch(e){}
     render();
-    showQR(j.url);
+    showQR(j.url, c.nube);
   } catch (e) {
     console.error(e); toast('No se pudo preparar el QR. ¿Está abierta la ventana negra?');
   }
 }
 
 let qrTimer = null;
-function showQR(url){
+function showQR(url, nube){
+  $('qrHint').textContent = nube ? 'Escanea con la cámara del móvil' : 'Escanea con la cámara del móvil (misma WiFi)';
   const q = qrcode(0, 'M'); q.addData(url); q.make();
   const img = new Image(); img.alt = 'Código QR para descargar el clip'; img.src = q.createDataURL(8, 2);
   $('qrCode').replaceChildren(img);
@@ -377,7 +383,7 @@ function render(){
     const dl = document.createElement('a'); dl.href = c.url; dl.download = fileName(c); dl.textContent = 'Descargar';
     const del = document.createElement('button'); del.textContent = 'Borrar'; del.onclick = () => delClip(c.id);
     a.append(dl);
-    if (c.remote) { const qb = document.createElement('button'); qb.className = 'qrb'; qb.textContent = 'QR'; qb.onclick = () => showQR(c.remote); a.append(qb); }
+    if (c.remote) { const qb = document.createElement('button'); qb.className = 'qrb'; qb.textContent = 'QR'; qb.onclick = () => showQR(c.remote, c.nube); a.append(qb); }
     a.append(del); b.append(m, a); el.append(v, b); box.append(el);
   });
 }

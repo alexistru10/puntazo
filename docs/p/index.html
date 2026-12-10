@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puntazos de la pista</title>
+<meta name="robots" content="noindex">
+<style>
+:root{--bg:#06141f;--panel:#0c2233;--line:#1b3b54;--ink:#f4f8fc;--soft:#8fb0c9;--ball:#dff23a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:640px;margin:0 auto;padding:16px 16px 40px}
+.brand{display:inline-block;background:var(--ball);color:#0b1a00;font:italic 800 26px/1 Impact,'Arial Narrow',sans-serif;padding:10px 26px 10px 14px;clip-path:polygon(0 0,100% 0,calc(100% - 12px) 100%,0 100%);letter-spacing:.5px}
+h1{font-size:28px;line-height:1.1;margin:18px 0 4px}
+h2{font-size:20px;margin:28px 0 10px}
+p{color:var(--soft);margin:0 0 14px}
+video{width:100%;border-radius:12px;background:#000;display:block;aspect-ratio:16/9}
+a.dl,button.dl{display:block;width:100%;text-align:center;background:var(--ball);color:#0b1a00;font:800 20px system-ui,sans-serif;text-decoration:none;padding:16px;border-radius:12px;margin:16px 0 10px;border:0;cursor:pointer}
+.tip{font-size:14px}
+ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+li button{width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;color:var(--ink);font:inherit;cursor:pointer;text-align:left}
+li button.on{border-color:var(--ball)}
+li b{font-size:22px;font-variant-numeric:tabular-nums}
+li span{color:var(--ball);font-weight:700}
+.empty{background:var(--panel);border-radius:12px;padding:22px;text-align:center;color:var(--soft)}
+button:focus-visible,a:focus-visible{outline:3px solid var(--ball);outline-offset:3px}
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">PUNTAZO</div>
+  <h1 id="title">Puntazos</h1>
+  <p id="sub">Cargando…</p>
+  <div id="player" hidden>
+    <video id="video" controls playsinline preload="metadata"></video>
+    <a class="dl" id="dl" href="#">Descargar vídeo</a>
+    <p class="tip">En iPhone: pulsa Descargar, abre la flecha azul de descargas, toca el vídeo y luego Compartir → Guardar vídeo.</p>
+  </div>
+  <div id="list"></div>
+  <button class="dl" id="reload" type="button">Actualizar</button>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+const ref = q.get('c') || '', slug = q.get('p') || '', want = q.get('id') || '';
+const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+
+// El id del clip es su fecha y hora: 20261210-071335-453
+const parse = id => ({ day: id.slice(0, 8), time: `${id.slice(9, 11)}:${id.slice(11, 13)}:${id.slice(13, 15)}` });
+const dayName = d => {
+  const t = new Date(), y = new Date(Date.now() - 864e5), k = x => `${x.getFullYear()}${String(x.getMonth() + 1).padStart(2, '0')}${String(x.getDate()).padStart(2, '0')}`;
+  if (d === k(t)) return 'Hoy';
+  if (d === k(y)) return 'Ayer';
+  return `${Number(d.slice(6, 8))} de ${MESES[Number(d.slice(4, 6)) - 1]}`;
+};
+
+function fail(msg){ $('sub').textContent = msg; $('reload').hidden = false; }
+
+async function load(){
+  if (!/^[a-z0-9]{6,40}$/.test(ref) || !/^[a-z0-9-]{1,40}$/.test(slug)) return fail('Este código QR no es válido.');
+  const base = `https://${ref}.supabase.co/storage/v1/object/public/clips/`;
+  let data;
+  try {
+    const r = await fetch(`${base}${slug}/index.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (r.status === 400 || r.status === 404) data = { clips: [] };
+    else if (!r.ok) throw new Error(r.status);
+    else data = await r.json();
+  } catch (e) { return fail('No se pudieron cargar los clips. Revisa tu conexión y pulsa Actualizar.'); }
+
+  const clips = (Array.isArray(data.clips) ? data.clips : []).filter(c => c && /^[0-9]{8}-[0-9]{6}-[0-9]{3}$/.test(c.id));
+  const pista = (clips[0] && clips[0].pista) || slug.replace(/-/g, ' ');
+  const club = (clips[0] && clips[0].club) || '';
+  $('title').textContent = 'Puntazos';
+  document.title = `Puntazos · ${pista}`;
+  $('sub').textContent = [pista, club].filter(Boolean).join(' · ') + (clips.length ? ` · ${clips.length} clip${clips.length > 1 ? 's' : ''} de los últimos 7 días` : '');
+  if (!clips.length) {
+    $('player').hidden = true;
+    $('list').replaceChildren(Object.assign(document.createElement('div'), { className: 'empty', textContent: 'Todavía no hay clips en esta pista. Cuando pulséis el botón, aparecerán aquí.' }));
+    return;
+  }
+
+  const show = c => {
+    $('player').hidden = false;
+    $('video').src = base + `${slug}/${c.id}.mp4`;
+    const name = (c.name || `puntazo_${c.id}.mp4`).replace(/[\\/:*?"<>|]+/g, '');
+    $('dl').href = base + `${slug}/${c.id}.mp4?download=${encodeURIComponent(name)}`;
+    for (const b of document.querySelectorAll('li button')) b.classList.toggle('on', b.dataset.id === c.id);
+  };
+
+  // Agrupados por día, el más nuevo arriba.
+  const frag = document.createDocumentFragment();
+  let lastDay = '';
+  let ul = null;
+  for (const c of clips) {
+    const { day, time } = parse(c.id);
+    if (day !== lastDay) {
+      const h = document.createElement('h2'); h.textContent = dayName(day); frag.append(h);
+      ul = document.createElement('ul'); frag.append(ul); lastDay = day;
+    }
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.type = 'button'; b.dataset.id = c.id;
+    const t = document.createElement('b'); t.textContent = time;
+    const s = document.createElement('span'); s.textContent = 'Ver y descargar';
+    b.append(t, s);
+    b.onclick = () => { show(c); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+    li.append(b); ul.append(li);
+  }
+  $('list').replaceChildren(frag);
+  show(clips.find(c => c.id === want) || clips[0]);
+}
+
+$('reload').onclick = () => location.reload();
+load();
+}
+</script>
+</body>
+</html>
