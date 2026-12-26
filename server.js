@@ -262,9 +262,9 @@ if (nube) {
   const cleanNube = () => nube.cleanOld().catch(e => console.log(`  Internet: no se pudo borrar lo viejo (${e.message})`));
   nube.ensureBucket().then(() => { nubeStatus.ok = true; nubeStatus.msg = 'conectado'; console.log('  Internet: conectado. Los QR funcionan desde cualquier sitio.'); cleanNube(); })
     .catch(e => { nubeStatus.ok = false; nubeStatus.msg = e.message; console.log(`  Internet: NO conectado (${e.message}). Revisa puntazo-config.txt.`); });
+  setInterval(cleanNube, 60 * 60e3);
 } else {
   console.log(`  Internet: no activado (${nubeStatus.msg}). Los QR solo funcionan en la misma WiFi.`);
-  setInterval(cleanNube, 60 * 60e3);
 }
 
 // Abre Google Chrome si está instalado; si no, el navegador por defecto.
