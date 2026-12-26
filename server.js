@@ -14,6 +14,7 @@ const BORRAR_HORAS = Number(process.env.PUNTAZO_HORAS) || 24;   // los clips se 
 fs.mkdirSync(CLIPS, { recursive: true });
 const nubeOrError = require('./nube').createNube({ root: ROOT });
 const nube = nubeOrError.error ? null : nubeOrError;   // null si no hay internet configurado
+const camara = require('./camara').createCamara({ root: ROOT });   // cámara IP (de red)
 const nubeStatus = nube ? nube.status : { ok: false, msg: nubeOrError.error };
 
 // La IP de esta computadora en la WiFi (evita adaptadores virtuales).
@@ -226,6 +227,7 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
     return fs.readFile(path.join(ROOT, 'index.html'), (err, buf) => err ? send(res, 500, 'text/plain', 'Falta index.html') : send(res, 200, 'text/html; charset=utf-8', buf));
   }
+  if (camara.atender(req, res, url)) return;
   if (req.method === 'GET' && p === '/api/info') return send(res, 200, 'application/json', JSON.stringify({ base: BASE, nube: nubeStatus }));
   if (req.method === 'POST' && p === '/api/clips') return saveClip(req, res);
   if (req.method === 'GET' && p === '/api/pista-url') {

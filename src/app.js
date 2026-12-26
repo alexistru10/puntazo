@@ -8,14 +8,14 @@ const PAUSA = 5;          // segundos de pausa entre un clip y el siguiente
 const BORRAR_HORAS = 24;  // los clips se borran solos pasadas estas horas
 
 let vEnc = null, aEnc = null, vMeta = null, aMeta = null, vMux = '', aMux = '', aInfo = null, size = null;
-let vChunks = [], aChunks = [], clips = [];
+let vChunks = [], aChunks = [], clips = [], camIP = false;
 
 // ---------- Grabación en bucle con un solo codificador ----------
 // Cada fotograma se dibuja con el marcador encima, se comprime una vez
 // y se guarda en una "cinta" de 54 s.
 // Lo más viejo se va borrando. Al pulsar, se copia el trozo final a un MP4.
 // ---------- Ajustes (nombre del club y pista) ----------
-const cfg = { club: 'Mi club de pádel', pista: 'Pista 1' };
+const cfg = { club: 'Mi club de pádel', pista: 'Pista 1', cam: 'web' };   // cam: 'web' (webcam) o 'ip' (cámara de red)
 try { Object.assign(cfg, JSON.parse(localStorage.getItem('puntazo-cfg') || '{}')); } catch(e){}
 function applyCfg(){
   $('clubTxt').textContent = cfg.club || ' ';
@@ -104,10 +104,9 @@ async function pump(track, onItem){
   }
 }
 
-async function startRecording(stream){
-  const vt = stream.getVideoTracks()[0], at = stream.getAudioTracks()[0];
-  const st = vt.getSettings();
-  size = { width: (st.width || 1280) & ~1, height: (st.height || 720) & ~1 };
+// Prepara el compresor y devuelve la función que recibe cada fotograma de la cámara.
+async function prepareVideo(width, height){
+  size = { width, height };
   const base = { ...size, bitrate: 4_000_000, framerate: 30, latencyMode: 'realtime' };
   // Varias opciones de compresión: si una falla en este PC, se prueba la siguiente.
   const all = [];
@@ -140,8 +139,11 @@ async function startRecording(stream){
   nextEncoder();
   const cv = $('view'); cv.width = size.width; cv.height = size.height;
   const ctx = cv.getContext('2d');
-  pump(vt, frame => {
-    ctx.drawImage(frame, 0, 0, size.width, size.height);
+  return frame => {
+    // La imagen se ajusta entera, sin deformarla (la webcam ya viene a la medida justa).
+    const e = Math.min(size.width / frame.displayWidth, size.height / frame.displayHeight), w = frame.displayWidth * e, h = frame.displayHeight * e;
+    if (w < size.width - 2 || h < size.height - 2) { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, size.width, size.height); }
+    ctx.drawImage(frame, (size.width - w) / 2, (size.height - h) / 2, w, h);
     drawOverlay(ctx, size.width, size.height, new Date());
     const ts = frame.timestamp; frame.close();
     if (!vEnc || vEnc.state !== 'configured' || vEnc.encodeQueueSize > 3) return;   // si el PC va lento, salta un fotograma
@@ -150,7 +152,36 @@ async function startRecording(stream){
     if (keyFrame) lastKey = ts;
     try { vEnc.encode(vf, {keyFrame}); } catch (e) { nextEncoder(e.message); }
     vf.close();
+  };
+}
+
+// Cámara IP: el vídeo llega por la red a través del servidor local (ver camara-ip.js).
+async function startIP(){
+  const onFrame = await prepareVideo(1280, 720);
+  camIP = true;
+  await new Promise(primera => {
+    let encendida = false;
+    CamaraIP.conectar({
+      onFrame,
+      onAudio: c => {
+        if (!aMeta) { aMeta = CamaraIP.AUDIO.meta; aInfo = CamaraIP.AUDIO.info; aMux = 'aac'; }
+        aChunks.push({c, w: performance.now()}); trim(aChunks, false);
+      },
+      onEstado: (ok, motivo) => {
+        if (ok && !encendida) { encendida = true; primera(); }
+        if (!encendida) { $('camErr').textContent = `No llega el vídeo: ${motivo}. Sigo intentándolo…`; return; }
+        $('live').classList.toggle('off', !ok); $('liveTxt').textContent = ok ? 'EN VIVO' : 'SIN SEÑAL';
+        if (!ok) toast('Cámara sin señal. Reconectando…');
+      }
+    });
   });
+  setInterval(meter, 500); meter();
+}
+
+async function startRecording(stream){
+  const vt = stream.getVideoTracks()[0], at = stream.getAudioTracks()[0];
+  const st = vt.getSettings();
+  pump(vt, await prepareVideo((st.width || 1280) & ~1, (st.height || 720) & ~1));
 
   if (at) {
     const as = at.getSettings();
@@ -202,7 +233,8 @@ function save(){
     if (vChunks[k].w <= target) i = k; else { if (i < 0) i = k; break; }
   }
   const vs = vChunks.slice(i);
-  const as = aEnc && aMeta ? aChunks.filter(x => x.w >= vs[0].w) : [];
+  // En la cámara IP, vídeo y sonido comparten reloj: se corta por la hora de la cámara.
+  const as = camIP ? aChunks.filter(x => x.c.timestamp >= vs[0].c.timestamp) : aEnc && aMeta ? aChunks.filter(x => x.w >= vs[0].w) : [];
   try {
     const out = new Mp4Muxer.ArrayBufferTarget();
     const mux = new Mp4Muxer.Muxer({
@@ -229,6 +261,7 @@ $('start').onclick = async () => {
   if (!window.VideoEncoder || !window.MediaStreamTrackProcessor || !window.Mp4Muxer) {
     $('camErr').textContent = 'Este navegador no sirve para esto. Abre el archivo con Chrome o Edge.'; return;
   }
+  if (cfg.cam === 'ip') return encenderIP();
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: {width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}}, audio: true });
@@ -236,12 +269,79 @@ $('start').onclick = async () => {
     try { stream = await navigator.mediaDevices.getUserMedia({ video: {width:{ideal:1280}, height:{ideal:720}} }); }
     catch (e2) { $('camErr').textContent = 'No pude abrir la cámara. Dale permiso en el navegador (icono de la cámara junto a la dirección) y vuelve a probar.'; return; }
   }
+  await encender(() => startRecording(stream));
+};
+async function encender(grabar){
   try { await document.fonts.load(`800 30px 'Barlow Condensed'`); await document.fonts.load(`italic 800 30px 'Barlow Condensed'`); } catch(e){}
-  try { await startRecording(stream); }
-  catch (e) { $('camErr').textContent = 'Tu navegador no puede comprimir vídeo. Prueba con Chrome o Edge actualizados.'; return; }
+  try { await grabar(); }
+  catch (e) { $('camErr').textContent = 'Tu navegador no puede comprimir vídeo. Prueba con Chrome o Edge actualizados.'; $('start').disabled = false; return; }
   $('startBox').style.display = 'none';
   $('live').classList.remove('off'); $('liveTxt').textContent = 'EN VIVO';
-  $('save').disabled = false;
+  $('save').disabled = false; $('cfgCam').disabled = true;
+}
+async function encenderIP(){
+  $('start').disabled = true; $('camErr').textContent = 'Conectando con la cámara IP…';
+  const e = await estadoIP();
+  if (!e || !e.lista) {
+    $('camErr').textContent = !e ? 'Abre Puntazo en esta computadora con "Iniciar Puntazo" (localhost).' : 'Primero configura la cámara IP en "Ajustes de la pista", aquí abajo.';
+    $('start').disabled = false; return;
+  }
+  const t = avisoDescarga(x => { $('camErr').textContent = x; });
+  await encender(startIP);
+  clearInterval(t);
+}
+
+// ---------- Ajustes de la cámara IP ----------
+async function estadoIP(){
+  try { const r = await fetch('/api/camara'); return r.ok ? await r.json() : null; } catch(e) { return null; }
+}
+// La primera vez se descarga FFmpeg: muestra cuánto falta.
+function avisoDescarga(decir){
+  return setInterval(async () => { const e = await estadoIP(); if (e && e.descargando && e.pct) decir(`Preparando la cámara por primera vez: ${e.pct} %`); }, 1000);
+}
+async function pedirIP(que, datos){
+  let r;
+  try { r = await fetch('/api/camara/' + que, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(datos || {}) }); }
+  catch(e) { throw new Error('No contesta Puntazo. ¿Está abierta la ventana negra?'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Algo falló. Vuelve a probar.');
+  return j;
+}
+const ipMsg = t => { $('ipMsg').textContent = t; };
+$('cfgCam').value = cfg.cam; $('ipBox').hidden = cfg.cam !== 'ip';
+$('cfgCam').onchange = e => {
+  cfg.cam = e.target.value; $('ipBox').hidden = cfg.cam !== 'ip';
+  try { localStorage.setItem('puntazo-cfg', JSON.stringify(cfg)); } catch(x){}
+};
+estadoIP().then(e => {
+  if (!e || !e.lista) return;
+  $('ipDir').value = e.ip; $('ipUser').value = e.usuario; $('ipPass').placeholder = 'Ya guardada';
+});
+$('ipBuscar').onclick = async () => {
+  $('ipBuscar').disabled = true; $('ipLista').replaceChildren(); ipMsg('Buscando cámaras en tu red… (unos 5 segundos)');
+  try {
+    const { camaras } = await pedirIP('buscar');
+    for (const c of camaras) {
+      const b = document.createElement('button'); b.textContent = c.nombre ? `${c.nombre} (${c.ip})` : c.ip;
+      b.onclick = () => { $('ipDir').value = c.ip; $('ipUser').focus(); };
+      $('ipLista').append(b);
+    }
+    if (camaras.length === 1) $('ipDir').value = camaras[0].ip;
+    ipMsg(!camaras.length ? 'No encontré ninguna cámara. Revisa que esté encendida y conectada con el cable al mismo router que esta computadora.'
+      : camaras.length === 1 ? 'Encontré una cámara. Escribe su usuario y su contraseña, y pulsa "Probar y guardar".' : 'Encontré varias. Pulsa la tuya.');
+  } catch(e) { ipMsg(e.message); }
+  $('ipBuscar').disabled = false;
+};
+$('ipProbar').onclick = async () => {
+  $('ipProbar').disabled = true; ipMsg('Probando…');
+  const t = avisoDescarga(ipMsg);
+  try {
+    await pedirIP('probar', { direccion: $('ipDir').value, usuario: $('ipUser').value, clave: $('ipPass').value });
+    $('ipPass').value = ''; $('ipPass').placeholder = 'Ya guardada';
+    CamaraIP.reintentar();
+    ipMsg('¡Listo! La cámara funciona. Ahora pulsa "Encender cámara".');
+  } catch(e) { ipMsg(e.message); }
+  clearInterval(t); $('ipProbar').disabled = false;
 };
 
 // Pausa tras cada clip para no llenar la lista de repetidos.
@@ -263,7 +363,7 @@ $('save').onclick = () => { save(); $('save').blur(); };
 const BUTTON_KEYS = new Set(['Space', 'PageDown', 'PageUp', 'ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Enter', 'NumpadEnter', 'F5', 'KeyB', 'Period', 'AudioVolumeUp', 'AudioVolumeDown', 'MediaPlayPause', 'MediaTrackNext']);
 const BUTTON_NAMES = new Set(['AudioVolumeUp', 'AudioVolumeDown', 'MediaPlayPause', 'MediaTrackNext', 'VolumeUp', 'VolumeDown']);
 const isButton = e => !e.ctrlKey && !e.altKey && !e.metaKey && (BUTTON_KEYS.has(e.code) || BUTTON_NAMES.has(e.key));
-const typing = e => e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
+const typing = e => e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA');
 document.addEventListener('keydown', e => {
   if (isButton(e) && !typing(e)) { e.preventDefault(); if (!e.repeat && !$('save').disabled) save(); }
 });
