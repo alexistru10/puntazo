@@ -93,11 +93,11 @@ window.CamaraIP = (() => {
 
   // Mantiene la cámara conectada para siempre; si se corta, vuelve a intentarlo.
   // onFrame(VideoFrame), onAudio(EncodedAudioChunk), onEstado(true|false, motivo)
-  let despertar = () => {};
-  function conectar({ onFrame, onAudio, onEstado }) {
-    let convertir = false, espera = 1000, ultimo = -1;
+  // Devuelve { parar } para desconectar esa cámara.
+  function conectar({ cancha, onFrame, onAudio, onEstado }) {
+    let convertir = false, espera = 1000, ultimo = -1, parado = false, ctrl = null, despertar = () => {};
     async function sesion() {
-      const ctrl = new AbortController();
+      ctrl = new AbortController();
       let dec = null, config = null, listo = false, desfase = null, fallos = 0, roto = null, video = false;
       const cerrar = () => { try { if (dec && dec.state !== 'closed') dec.close(); } catch (e) {} };
       const abrirDec = () => {
@@ -113,7 +113,7 @@ window.CamaraIP = (() => {
         dec.configure(config);
       };
       try {
-        const r = await fetch('/api/camara/video' + (convertir ? '?convertir=1' : ''), { signal: ctrl.signal, cache: 'no-store' });
+        const r = await fetch(`/api/camara/video?cancha=${cancha}${convertir ? '&convertir=1' : ''}`, { signal: ctrl.signal, cache: 'no-store' });
         if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || 'la cámara no contesta'); }
         let pv = null;
         const meter = separador(pistas => { pv = Object.values(pistas).find(p => !p.audio); }, (pista, m) => {
@@ -142,6 +142,7 @@ window.CamaraIP = (() => {
         }
       } catch (e) {
         ctrl.abort(); cerrar();
+        if (parado) return;
         if (roto && !convertir) { convertir = true; return; }   // se vuelve a conectar enseguida, ya convertido
         onEstado(false, roto ? 'no se entiende el vídeo de la cámara' : e instanceof TypeError ? '¿está abierta la ventana negra?' : e.message);
         // Con la contraseña mal no se insiste: la cámara se bloquearía. Se espera a que se corrija.
@@ -150,11 +151,12 @@ window.CamaraIP = (() => {
         espera = Math.min(espera * 2, 15000);
       }
     }
-    (async () => { for (;;) await sesion(); })();
+    (async () => { while (!parado) await sesion(); })();
+    return { parar() { parado = true; ctrl.abort(); despertar(); } };
   }
 
   // El servidor siempre manda el sonido así: AAC-LC, 48 kHz, un canal.
   const AUDIO = { info: { sampleRate: 48000, numberOfChannels: 1 }, meta: { decoderConfig: { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 1, description: new Uint8Array([0x11, 0x88]) } } };
-  return { conectar, AUDIO, reintentar: () => despertar() };
+  return { conectar, AUDIO };
 })();
 </script>

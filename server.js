@@ -112,7 +112,7 @@ function phonePage(id) {
 <a class="dl" href="/v/${esc(id)}?dl=1" download="${esc(nameOf(id))}">Descargar vídeo</a>
 ${fs.existsSync(vertOf(id)) ? `<a class="sec" href="/v/${esc(id)}?dl=1&vertical=1" download="${esc(vertName(id))}">Descargar para Instagram / TikTok</a>` : ''}
 ${IOS_TIP}
-${slug ? `<a class="sec" href="/p/${esc(slug)}">Ver todos los clips de hoy de ${esc(info.pista || 'esta pista')}</a>` : ''}`);
+${slug ? `<a class="sec" href="/p/${esc(slug)}">Ver todos los clips de hoy de ${esc(info.pista || 'esta cancha')}</a>` : ''}`);
 }
 
 // Clips de hoy de una pista (la del QR fijo impreso en cada pista).
@@ -132,7 +132,7 @@ function pistaPage(slug) {
   if (!ids.length) {
     return layout('Puntazos de hoy', `
 <h1>Puntazos de hoy</h1><p>${esc(pista)}</p>
-<div class="empty">Todavía no hay clips hoy en esta pista.<br>Cuando pulséis el botón, aparecerán aquí.</div>
+<div class="empty">Todavía no hay clips hoy en esta cancha.<br>Cuando pulséis el botón, aparecerán aquí.</div>
 <button class="dl" onclick="location.reload()">Actualizar</button>`);
   }
   const [last, ...rest] = ids;
@@ -168,8 +168,12 @@ function sendVideo(req, res, id, download, vertical) {
   });
 }
 
+const enCurso = new Set();
 function saveClip(req, res) {
-  const id = newId(), tmp = fileOf(id) + '.part';
+  let id = newId();
+  while (enCurso.has(id) || fs.existsSync(fileOf(id))) id = newId();   // dos canchas pueden guardar en el mismo instante
+  enCurso.add(id); res.on('close', () => enCurso.delete(id));
+  const tmp = fileOf(id) + '.part';
   const niceName = cleanName(req.headers['x-puntazo-name']);
   const pista = plain(req.headers['x-puntazo-pista'], 40), club = plain(req.headers['x-puntazo-club'], 60);
   const out = fs.createWriteStream(tmp);
@@ -184,7 +188,7 @@ function saveClip(req, res) {
     fs.rename(tmp, fileOf(id), err => {
       if (err) return send(res, 500, 'application/json', '{"error":"save"}');
       fs.writeFileSync(infoOf(id), JSON.stringify({ name: niceName, pista, club, slug: slugify(pista) }));
-      console.log(`Clip guardado: clips/puntazo_${id}.mp4 (${(size / 1e6).toFixed(1)} MB)`);
+      console.log(`Clip guardado${pista ? ` (${pista})` : ''}: clips/puntazo_${id}.mp4 (${(size / 1e6).toFixed(1)} MB)`);
       const local = `${BASE}/c/${id}`;
       if (!nube) return send(res, 200, 'application/json', JSON.stringify({ id, url: local }));
       const info = infoRead(id);

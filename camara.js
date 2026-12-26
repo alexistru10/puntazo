@@ -170,9 +170,15 @@ async function buscar() {
 function createCamara({ root, log = console.log }) {
   const archivo = path.join(root, 'camara.json');
   const ffLocal = path.join(root, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
-  let cfg = null, ffmpeg = null, bajando = null;
+  let camaras = {}, ffmpeg = null, bajando = null;   // camaras: los datos de la cámara IP de cada cancha, por su id
   const motor = { pct: 0 };
-  try { cfg = JSON.parse(fs.readFileSync(archivo, 'utf8')); if (!cfg.ip || !cfg.ruta) cfg = null; } catch (e) {}
+  try {
+    const j = JSON.parse(fs.readFileSync(archivo, 'utf8'));
+    // Antes solo había una cámara: es la de la primera cancha (c1).
+    camaras = j.canchas || (j.ip && j.ruta ? { c1: j } : {});
+  } catch (e) {}
+  const guardar = () => fs.writeFileSync(archivo, JSON.stringify({ canchas: camaras }, null, 2), { mode: 0o600 });
+  const validar = id => { if (!/^c[a-z0-9]{1,20}$/.test(id || '')) throw new ErrorCamara('datos', 'No sé de qué cancha es esta cámara. Vuelve a abrir la página.'); return id; };
 
   // ---------- FFmpeg: el programa que lee la cámara ----------
   const funciona = exe => new Promise(res => {
@@ -216,8 +222,8 @@ function createCamara({ root, log = console.log }) {
   }
 
   // ---------- Probar y guardar los datos ----------
-  async function probar({ direccion, usuario, clave }) {
-    const d = leerDireccion(direccion);
+  async function probar({ cancha, otras, direccion, usuario, clave }) {
+    const id = validar(cancha), cfg = camaras[id], d = leerDireccion(direccion);
     let u = String(usuario || '').trim() || d.usuario, c = String(clave || '') || d.clave;
     // Contraseña en blanco = seguir usando la que ya está guardada para esa misma cámara.
     if (!c && cfg && cfg.ip === d.ip && cfg.usuario === u) c = cfg.clave;
@@ -234,8 +240,11 @@ function createCamara({ root, log = console.log }) {
       // Se para al primer rechazo: muchas cámaras se bloquean tras varios intentos fallidos.
       if (r === 'clave') throw new ErrorCamara('clave', 'El usuario o la contraseña no son correctos. Revísalos antes de volver a probar: tras varios fallos la cámara se bloquea un rato.');
       if (r === 'ok') {
-        cfg = { ip: d.ip, puerto: d.puerto, ruta, usuario: u, clave: c };
-        fs.writeFileSync(archivo, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+        if ((Array.isArray(otras) ? otras : []).some(o => o !== id && camaras[o] && camaras[o].ip === d.ip && camaras[o].puerto === d.puerto && camaras[o].ruta === ruta)) {
+          throw new ErrorCamara('repetida', 'Esa cámara ya la usa otra cancha. Elige otra.');
+        }
+        camaras[id] = { ip: d.ip, puerto: d.puerto, ruta, usuario: u, clave: c };
+        guardar();
         log(`  Cámara IP guardada: ${d.ip}`);
         return;
       }
@@ -252,9 +261,9 @@ function createCamara({ root, log = console.log }) {
     if (/refused|timed out|unreachable|no route|error number -(138|113|10060|10061)/i.test(texto)) return 'la cámara no contesta';
     return 'se cortó la señal';
   }
-  async function video(req, res, convertir) {
+  async function video(req, res, cfg, convertir) {
     const fallo = (codigo, msg) => { if (res.headersSent) return res.destroy(); res.writeHead(codigo, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ error: msg })); };
-    if (!cfg) return fallo(409, 'Falta configurar la cámara IP en "Ajustes de la pista".');
+    if (!cfg) return fallo(409, 'Falta configurar la cámara IP en "Ajustes de la cancha".');
     let cerrado = false; res.on('close', () => { cerrado = true; });
     let exe;
     try { exe = await prepararMotor(); } catch (e) { return fallo(503, e.message); }
@@ -318,10 +327,12 @@ function createCamara({ root, log = console.log }) {
     if (!permitido(req)) { json(403, { error: 'La cámara solo se maneja desde la computadora de Puntazo (localhost).' }); return true; }
     const que = `${req.method} ${url.pathname}`;
     (async () => {
+      const cfg = camaras[url.searchParams.get('cancha')];
       if (que === 'GET /api/camara') return json(200, { lista: !!cfg, ip: cfg ? cfg.ip : '', usuario: cfg ? cfg.usuario : '', descargando: !!bajando, pct: motor.pct });
-      if (que === 'GET /api/camara/video') return video(req, res, url.searchParams.has('convertir'));
+      if (que === 'GET /api/camara/video') return video(req, res, cfg, url.searchParams.has('convertir'));
       if (que === 'POST /api/camara/buscar') return json(200, { camaras: await buscar() });
-      if (que === 'POST /api/camara/probar') { await probar(await cuerpo(req)); await prepararMotor(); return json(200, { ok: true, ip: cfg.ip }); }
+      if (que === 'POST /api/camara/probar') { await probar(await cuerpo(req)); await prepararMotor(); return json(200, { ok: true }); }
+      if (que === 'POST /api/camara/olvidar') { const id = validar((await cuerpo(req)).cancha); if (camaras[id]) { delete camaras[id]; guardar(); } return json(200, { ok: true }); }
       json(404, { error: 'No encontrado' });
     })().catch(e => { if (!(e instanceof ErrorCamara)) console.error(e); json(e instanceof ErrorCamara ? 400 : 500, { error: e instanceof ErrorCamara ? e.message : 'Algo falló al hablar con la cámara.' }); });
     return true;
