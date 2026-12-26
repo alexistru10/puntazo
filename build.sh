@@ -8,5 +8,5 @@ mkdir -p vendor
   cat src/head.html
   echo '<script>/* mp4-muxer 5.2.1, MIT license, https://github.com/Vanilagy/mp4-muxer */'; cat vendor/mp4-muxer.js; echo '</script>'
   echo '<script>/* qrcode-generator 1.4.4, MIT license, https://github.com/kazuhikoarase/qrcode-generator */'; cat vendor/qrcode.js; echo '</script>'
-  cat src/app.js src/tail.html
+  cat src/camara-ip.js src/app.js src/tail.html
 } > index.html
