@@ -7,5 +7,5 @@
 SUPABASE_URL = PEGA_AQUI_LA_PROJECT_URL
 SUPABASE_CLAVE = PEGA_AQUI_LA_CLAVE_SERVICE_ROLE
 
-# Días que los clips se quedan en internet antes de borrarse solos
-DIAS_EN_INTERNET = 7
+# Días que los clips se quedan en internet antes de borrarse solos (máximo 2)
+DIAS_EN_INTERNET = 2

@@ -14,7 +14,7 @@ Prototipo: una cámara graba la pista de pádel sin parar y, al pulsar **¡Punta
 También puedes abrir `index.html` directamente, pero entonces no hay QR.
 
 ## Clips en internet (opcional)
-Si existe `puntazo-config.txt` (copia de `puntazo-config.ejemplo.txt` con la URL y la clave `service_role` de un proyecto de [Supabase](https://supabase.com)), cada clip se sube a Supabase Storage y los QR abren la página pública `docs/p/` (GitHub Pages). Así se descargan con datos móviles, desde cualquier sitio, durante 7 días. La clave se queda en la computadora; nunca se sube a GitHub.
+Si existe `puntazo-config.txt` (copia de `puntazo-config.ejemplo.txt` con la URL y la clave `service_role` de un proyecto de [Supabase](https://supabase.com)), cada clip se sube a Supabase Storage y los QR abren la página pública `docs/p/` (GitHub Pages). Así se descargan con datos móviles, desde cualquier sitio, durante 2 días como máximo. Los vencidos se borran mientras Puntazo está abierto; si estaba cerrado, al volver a abrirlo. La clave se queda en la computadora; nunca se sube a GitHub.
 
 ## Versión vertical
 Después de guardar, la app prepara sola una versión vertical (720x1280) para Instagram y TikTok: el vídeo al centro, el mismo vídeo desenfocado de fondo y el logo arriba. Se descarga con el botón "Descargar para Instagram / TikTok".

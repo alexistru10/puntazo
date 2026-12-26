@@ -50,6 +50,9 @@ const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto'
 
 // El id del clip es su fecha y hora: 20261210-071335-453
 const parse = id => ({ day: id.slice(0, 8), time: `${id.slice(9, 11)}:${id.slice(11, 13)}:${id.slice(13, 15)}` });
+// Los clips duran 2 días. Si la computadora del club está apagada y aún no los borró, aquí ya no se muestran.
+const DIAS = 2;
+const takenAt = ({ id, at }) => at || new Date(+id.slice(0, 4), id.slice(4, 6) - 1, +id.slice(6, 8), +id.slice(9, 11), +id.slice(11, 13), +id.slice(13, 15)).getTime();
 const dayName = d => {
   const t = new Date(), y = new Date(Date.now() - 864e5), k = x => `${x.getFullYear()}${String(x.getMonth() + 1).padStart(2, '0')}${String(x.getDate()).padStart(2, '0')}`;
   if (d === k(t)) return 'Hoy';
@@ -70,12 +73,12 @@ async function load(){
     else data = await r.json();
   } catch (e) { return fail('No se pudieron cargar los clips. Revisa tu conexión y pulsa Actualizar.'); }
 
-  const clips = (Array.isArray(data.clips) ? data.clips : []).filter(c => c && /^[0-9]{8}-[0-9]{6}-[0-9]{3}$/.test(c.id));
+  const clips = (Array.isArray(data.clips) ? data.clips : []).filter(c => c && /^[0-9]{8}-[0-9]{6}-[0-9]{3}$/.test(c.id) && takenAt(c) > Date.now() - DIAS * 864e5);
   const pista = (clips[0] && clips[0].pista) || slug.replace(/-/g, ' ');
   const club = (clips[0] && clips[0].club) || '';
   $('title').textContent = 'Puntazos';
   document.title = `Puntazos · ${pista}`;
-  $('sub').textContent = [pista, club].filter(Boolean).join(' · ') + (clips.length ? ` · ${clips.length} clip${clips.length > 1 ? 's' : ''} de los últimos 7 días` : '');
+  $('sub').textContent = [pista, club].filter(Boolean).join(' · ') + (clips.length ? ` · ${clips.length} clip${clips.length > 1 ? 's' : ''} de los últimos ${DIAS} días` : '');
   if (!clips.length) {
     $('player').hidden = true;
     $('list').replaceChildren(Object.assign(document.createElement('div'), { className: 'empty', textContent: 'Todavía no hay clips en esta pista. Cuando pulséis el botón, aparecerán aquí.' }));
