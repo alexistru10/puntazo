@@ -5,6 +5,7 @@ Prototipo: una cámara graba la pista de pádel sin parar y, al pulsar **¡Punta
 ## Cómo usarlo
 1. Haz doble clic en **Iniciar Puntazo.bat** (necesita [Node.js](https://nodejs.org)). Se abre una ventana negra (no la cierres) y la app en el navegador.
 2. Pulsa **Encender cámara** y da permiso.
+   Si hay varias cámaras, elige la tuya en **Ajustes de la pista → Cámara**. Puntazo la recuerda.
 3. Pulsa **¡Puntazo!** (o la barra espaciadora) cuando pase algo bueno.
 4. Sale un **QR**: el jugador lo escanea con su móvil (misma WiFi) y descarga el vídeo.
 5. Después de cada clip hay una pausa de 5 s. Se puede guardar desde el primer segundo (guarda lo grabado hasta ese momento, máximo 50 s).

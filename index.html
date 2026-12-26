@@ -90,7 +90,8 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
 .btnSec{font:600 15px Inter,sans-serif;background:var(--ball);color:#0b1a00;border:0;border-radius:10px;min-height:44px;padding:0 18px;cursor:pointer;margin-top:12px}
 .found{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .found button{font:600 15px Inter,sans-serif;background:#071827;color:var(--ink);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 14px;cursor:pointer}
-#ipMsg{color:var(--ink);font-weight:600}
+#camMsg:empty{display:none}
+#ipMsg,#camMsg{color:var(--ink);font-weight:600}
 .btnSec:disabled{opacity:.5;cursor:not-allowed}
 .poster{position:fixed;inset:0;background:rgba(3,10,16,.85);display:none;place-items:center;padding:16px;z-index:10;overflow:auto}
 .poster.show{display:grid}
@@ -149,8 +150,10 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
       <label>Pista<input id="cfgPista" maxlength="20"></label>
     </div>
     <div class="cfg">
-      <label>Cámara<select id="cfgCam"><option value="web">Webcam de esta computadora</option><option value="ip">Cámara IP (con cable de red)</option></select></label>
+      <label>Cámara<select id="cfgCam"><option value="web">La predeterminada de Chrome</option><option value="ip">Cámara IP (con cable de red)</option></select></label>
     </div>
+    <button class="btnSec" id="camBuscar" hidden>Ver las cámaras conectadas</button>
+    <p id="camMsg" role="status"></p>
     <div id="ipBox" hidden>
       <button class="btnSec" id="ipBuscar">1. Buscar cámara</button>
       <div class="found" id="ipLista"></div>
@@ -4577,7 +4580,7 @@ let vChunks = [], aChunks = [], clips = [], camIP = false;
 // y se guarda en una "cinta" de 54 s.
 // Lo más viejo se va borrando. Al pulsar, se copia el trozo final a un MP4.
 // ---------- Ajustes (nombre del club y pista) ----------
-const cfg = { club: 'Mi club de pádel', pista: 'Pista 1', cam: 'web' };   // cam: 'web' (webcam) o 'ip' (cámara de red)
+const cfg = { club: 'Mi club de pádel', pista: 'Pista 1', cam: 'web', camId: '', camName: '' };   // cam: 'web' (predeterminada), 'id' (la elegida: camId y camName) o 'ip' (cámara de red)
 try { Object.assign(cfg, JSON.parse(localStorage.getItem('puntazo-cfg') || '{}')); } catch(e){}
 function applyCfg(){
   $('clubTxt').textContent = cfg.club || ' ';
@@ -4825,13 +4828,22 @@ $('start').onclick = async () => {
   }
   if (cfg.cam === 'ip') return encenderIP();
   let stream;
+  const video = {width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}};
+  if (cfg.cam === 'id') {
+    // Si la cámara elegida no está, se avisa: no se graba con otra sin que nadie se entere.
+    const id = await buscarElegida();
+    if (!id) { $('camErr').textContent = `No encuentro la cámara "${cfg.camName}". Revisa que esté conectada o elige otra en "Ajustes de la pista".`; return; }
+    video.deviceId = { exact: id };
+  }
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: {width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}}, audio: true });
+    stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
   } catch (e) {
-    try { stream = await navigator.mediaDevices.getUserMedia({ video: {width:{ideal:1280}, height:{ideal:720}} }); }
-    catch (e2) { $('camErr').textContent = 'No pude abrir la cámara. Dale permiso en el navegador (icono de la cámara junto a la dirección) y vuelve a probar.'; return; }
+    try { stream = await navigator.mediaDevices.getUserMedia({ video }); }
+    catch (e2) { if (e2.name === 'NotReadableError') { $('camErr').textContent = 'Otro programa está usando la cámara (Zoom, la app Cámara…). Ciérralo y vuelve a probar.'; return; }
+      $('camErr').textContent = 'No pude abrir la cámara. Dale permiso en el navegador (icono de la cámara junto a la dirección) y vuelve a probar.'; return; }
   }
   await encender(() => startRecording(stream));
+  listarCamaras();
 };
 async function encender(grabar){
   try { await document.fonts.load(`800 30px 'Barlow Condensed'`); await document.fonts.load(`italic 800 30px 'Barlow Condensed'`); } catch(e){}
@@ -4839,7 +4851,7 @@ async function encender(grabar){
   catch (e) { $('camErr').textContent = 'Tu navegador no puede comprimir vídeo. Prueba con Chrome o Edge actualizados.'; $('start').disabled = false; return; }
   $('startBox').style.display = 'none';
   $('live').classList.remove('off'); $('liveTxt').textContent = 'EN VIVO';
-  $('save').disabled = false; $('cfgCam').disabled = true;
+  $('save').disabled = false; grabando = true;
 }
 async function encenderIP(){
   $('start').disabled = true; $('camErr').textContent = 'Conectando con la cámara IP…';
@@ -4870,10 +4882,52 @@ async function pedirIP(que, datos){
   return j;
 }
 const ipMsg = t => { $('ipMsg').textContent = t; };
-$('cfgCam').value = cfg.cam; $('ipBox').hidden = cfg.cam !== 'ip';
+// ---------- Elegir la cámara ----------
+// Chrome solo dice los nombres de las cámaras cuando ya tiene permiso para usarlas.
+let grabando = false, trabajos = 0;   // trabajos: clips que aún se están subiendo o preparando
+const guardarCfg = () => { try { localStorage.setItem('puntazo-cfg', JSON.stringify(cfg)); } catch(x){} };
+async function camaras(){
+  try { return (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'); } catch(e) { return []; }
+}
+async function buscarElegida(){
+  const l = await camaras();
+  // El identificador puede cambiar (otro puerto USB, borrar datos de Chrome): entonces se busca por el nombre.
+  const c = l.find(d => d.deviceId && d.deviceId === cfg.camId) || l.find(d => d.label && d.label === cfg.camName);
+  if (c) { if (cfg.camId !== c.deviceId) { cfg.camId = c.deviceId; guardarCfg(); } return c.deviceId; }
+  return l.length && !l.some(d => d.label) ? cfg.camId : '';   // sin permiso todavía: Chrome lo pedirá al encender
+}
+const nombreCam = s => s.replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '');
+async function listarCamaras(){
+  const sel = $('cfgCam'), l = (await camaras()).filter(d => d.label && d.deviceId);
+  if (cfg.cam === 'id') await buscarElegida();
+  sel.querySelectorAll('.con').forEach(o => o.remove());
+  const ops = l.map(d => [d.deviceId, nombreCam(d.label), d.label]);
+  if (cfg.cam === 'id' && !ops.some(o => o[0] === cfg.camId)) ops.push([cfg.camId, nombreCam(cfg.camName) + (l.length ? ' (no conectada)' : ''), cfg.camName]);
+  for (const [id, texto, nombre] of ops) {
+    const o = document.createElement('option'); o.className = 'con'; o.value = 'id:' + id; o.textContent = texto; o.dataset.nombre = nombre;
+    sel.insertBefore(o, sel.querySelector('[value=ip]'));
+  }
+  sel.value = cfg.cam === 'id' ? 'id:' + cfg.camId : cfg.cam;
+  $('ipBox').hidden = cfg.cam !== 'ip'; $('camBuscar').hidden = l.length > 0;
+}
+listarCamaras();
+if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', listarCamaras);
+$('camBuscar').onclick = async () => {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: true });
+    await listarCamaras(); s.getTracks().forEach(t => t.stop());
+    $('camMsg').textContent = 'Elige tu cámara en la lista de arriba.';
+  } catch(e) { $('camMsg').textContent = e.name === 'NotFoundError' ? 'No hay ninguna cámara conectada.' : 'No pude ver las cámaras. Dale permiso en Chrome (icono junto a la dirección) y cierra otros programas que usen la cámara.'; }
+};
 $('cfgCam').onchange = e => {
-  cfg.cam = e.target.value; $('ipBox').hidden = cfg.cam !== 'ip';
-  try { localStorage.setItem('puntazo-cfg', JSON.stringify(cfg)); } catch(x){}
+  if (grabando && trabajos) { toast('Espera a que termine el último clip'); listarCamaras(); return; }
+  const v = e.target.value;
+  if (v.startsWith('id:')) { cfg.cam = 'id'; cfg.camId = v.slice(3); cfg.camName = e.target.selectedOptions[0].dataset.nombre; }
+  else cfg.cam = v;
+  guardarCfg(); $('ipBox').hidden = cfg.cam !== 'ip';
+  $('camMsg').textContent = cfg.cam === 'ip' ? '' : 'Guardada. Puntazo usará esta cámara siempre que lo abras.';
+  // Ya grabando: se vuelve a abrir la página y se enciende sola con la cámara nueva.
+  if (grabando) { try { sessionStorage.setItem('puntazo-encender', '1'); } catch(x){} location.reload(); }
 };
 estadoIP().then(e => {
   if (!e || !e.lista) return;
@@ -5053,14 +5107,14 @@ const VW = 720, VH = 1280;
 let vQueue = Promise.resolve();
 function queueVertical(c, job){
   if (!window.VideoDecoder) return;
-  c.vbusy = true; render();
+  c.vbusy = true; trabajos++; render();
   vQueue = vQueue.then(() => makeVertical(job)).then(async blob => {
     c.vbusy = false; c.vblob = blob; persist(c); render();
     if (SERVER) {
       try { await c.uploading; } catch(e){}
       if (c.sid) await fetch(`/api/clips/${c.sid}/vertical`, { method: 'POST', headers: {'Content-Type': 'video/mp4'}, body: blob }).catch(() => {});
     }
-  }).catch(e => { console.error('vertical', e); c.vbusy = false; render(); });
+  }).catch(e => { console.error('vertical', e); c.vbusy = false; render(); }).finally(() => { trabajos--; });
 }
 
 function drawLogo(ctx, cx, y){
@@ -5188,6 +5242,8 @@ function cleanOld(){
   render();
 }
 setInterval(cleanOld, 10*60e3);
+// Tras cambiar de cámara mientras grababa, se enciende sola.
+try { if (sessionStorage.getItem('puntazo-encender')) { sessionStorage.removeItem('puntazo-encender'); $('start').click(); } } catch(e){}
 }
 </script>
 
