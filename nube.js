@@ -7,6 +7,9 @@ const https = require('https');
 const http = require('http');
 
 const BUCKET = 'clips';
+// Máximo de días que un clip sigue en internet. DIAS_EN_INTERNET puede bajarlo, pero no subirlo:
+// las configuraciones ya instaladas traen un 7 de cuando ese era el límite.
+const MAX_DIAS = 2;
 
 // Lee puntazo-config.txt. Devuelve {error} con el motivo en palabras sencillas si algo falta.
 function readConfig(file) {
@@ -33,7 +36,7 @@ function readConfig(file) {
     url, key,
     ref: process.env.PUNTAZO_REF || host.split('.')[0],
     pagina: (cfg.PAGINA || 'https://alexistru10.github.io/puntazo/p/').trim(),
-    dias: Number(cfg.DIAS_EN_INTERNET) || 7,
+    dias: Number(cfg.DIAS_EN_INTERNET) > 0 ? Math.min(Number(cfg.DIAS_EN_INTERNET), MAX_DIAS) : MAX_DIAS,
   };
 }
 
@@ -83,7 +86,7 @@ function createNube({ root, log = console.log }) {
   // index.json de cada pista: lo que lee la página pública para mostrar los clips.
   async function publishIndex(slug) {
     const list = entries.filter(e => e.slug === slug).sort((a, b) => (a.id < b.id ? 1 : -1))
-      .map(({ id, pista, club, name, v }) => ({ id, pista, club, name, path: `${slug}/${id}.mp4`, ...(v ? { vertical: `${slug}/${id}_v.mp4` } : {}) }));
+      .map(({ id, pista, club, name, v, at }) => ({ id, pista, club, name, at, path: `${slug}/${id}.mp4`, ...(v ? { vertical: `${slug}/${id}_v.mp4` } : {}) }));
     await putFile(`${slug}/index.json`, JSON.stringify({ actualizado: new Date().toISOString(), clips: list }), 'application/json');
   }
 
@@ -104,12 +107,54 @@ function createNube({ root, log = console.log }) {
     await publishIndex(e.slug);
   }
 
+  async function removeFiles(paths) {
+    for (let i = 0; i < paths.length; i += 100) {
+      const r = await request(cfg, 'DELETE', `/storage/v1/object/${BUCKET}`, JSON.stringify({ prefixes: paths.slice(i, i + 100) }), { 'Content-Type': 'application/json' });
+      if (r.status >= 300) throw new Error(`borrado rechazado (${r.status})`);
+    }
+  }
+
+  async function listFolder(prefix) {
+    const all = [];
+    for (;;) {
+      const r = await request(cfg, 'POST', `/storage/v1/object/list/${BUCKET}`, JSON.stringify({ prefix, limit: 1000, offset: all.length, sortBy: { column: 'name', order: 'asc' } }), { 'Content-Type': 'application/json' });
+      if (r.status >= 300) throw new Error(`no se pudo ver la lista de clips (${r.status})`);
+      const page = JSON.parse(r.text);
+      all.push(...page);
+      if (page.length < 1000) return all;
+    }
+  }
+
+  // Clips vencidos que esta computadora no tiene apuntados (por ejemplo, subidos desde otra laptop).
+  async function cleanUnknown(limit) {
+    let total = 0;
+    for (const { name: slug } of (await listFolder('')).filter(f => !f.id && /^[a-z0-9-]{1,40}$/.test(f.name))) {
+      const names = (await listFolder(slug))
+        .filter(f => /^\d{8}-\d{6}-\d{3}(_v)?\.mp4$/.test(f.name) && Date.parse(f.created_at) < limit)
+        .map(f => f.name);
+      if (!names.length) continue;
+      await removeFiles(names.map(n => `${slug}/${n}`));
+      const gone = new Set(names);
+      total += names.filter(n => !n.endsWith('_v.mp4')).length;
+      const r = await request(cfg, 'GET', `/storage/v1/object/${BUCKET}/${slug}/index.json`);
+      if (r.status >= 300) continue;
+      const index = JSON.parse(r.text);
+      index.clips = (index.clips || []).filter(c => !gone.has(`${c.id}.mp4`));
+      await putFile(`${slug}/index.json`, JSON.stringify(index), 'application/json');
+    }
+    if (total) log(`  Internet: borrados ${total} clips de más de ${cfg.dias} días subidos desde otra computadora.`);
+  }
+
   async function cleanOld() {
     const limit = Date.now() - cfg.dias * 864e5;
+    await cleanKnown(limit);
+    await cleanUnknown(limit);
+  }
+
+  async function cleanKnown(limit) {
     const old = entries.filter(e => e.at < limit);
     if (!old.length) return;
-    const r = await request(cfg, 'DELETE', `/storage/v1/object/${BUCKET}`, JSON.stringify({ prefixes: old.flatMap(e => [`${e.slug}/${e.id}.mp4`, ...(e.v ? [`${e.slug}/${e.id}_v.mp4`] : [])]) }), { 'Content-Type': 'application/json' });
-    if (r.status >= 300) throw new Error(`borrado rechazado (${r.status})`);
+    await removeFiles(old.flatMap(e => [`${e.slug}/${e.id}.mp4`, ...(e.v ? [`${e.slug}/${e.id}_v.mp4`] : [])]));
     entries = entries.filter(e => e.at >= limit);
     saveIndex();
     for (const slug of new Set(old.map(e => e.slug))) await publishIndex(slug);
