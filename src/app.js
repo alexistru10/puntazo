@@ -35,7 +35,7 @@ function crearCancha({ id, pista, cam, camId = '', camName = '' }){
     devId: '', stream: null, ip: null,
     vEnc: null, aEnc: null, vMeta: null, aMeta: null, vMux: '', aMux: '', aInfo: null, size: null,
     vChunks: [], aChunks: [], lienzo: null, marcador: null, marcaDe: '',
-    ultimoFotograma: 0, sinSenal: false, negros: 0, vistos: 0, saltados: 0, lenta: false, pausaHasta: 0, n: 0,
+    ultimoFotograma: 0, sinSenal: false, negros: 0, vistos: 0, saltados: 0, lenta: false, reducida: false, pausaHasta: 0, n: 0,
     ui: null
   };
 }
@@ -310,6 +310,8 @@ async function encenderTodas(){
 }
 
 const SIN_PERMISO = 'No pude abrir la cámara. Dale permiso en el navegador (icono de la cámara junto a la dirección) y vuelve a probar.';
+const OCUPADA = ['NotReadableError', 'AbortError'];   // la cámara existe, pero Windows no la deja abrir
+const noAbre = nombre => `Windows no deja abrir la cámara${nombre ? ` "${nombreCam(nombre)}"` : ''}. Cierra otros programas que la usen, desconéctala y conéctala en otro puerto USB, o elige otra cámara.`;
 async function abrirWebcam(c, turno){
   if (!navigator.mediaDevices) throw new Aviso('Abre Puntazo en esta computadora con "Iniciar Puntazo" (localhost).');
   const video = {width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}};
@@ -329,14 +331,24 @@ async function abrirWebcam(c, turno){
     video.deviceId = { exact: id };
   }
   const audio = canchas.length > 1 ? await microfonoPara(id) : true;
-  try { return await navigator.mediaDevices.getUserMedia({ video, audio }); }
-  catch (e) {
-    try { return await navigator.mediaDevices.getUserMedia({ video }); }
-    catch (e2) {
-      throw new Aviso(e2.name === 'NotReadableError' ? 'Otro programa está usando la cámara (Zoom, la app Cámara…). Ciérralo y vuelve a probar.'
-        : e2.name === 'NotFoundError' ? 'No hay ninguna cámara conectada.' : SIN_PERMISO);
-    }
+  // Windows a veces tarda en soltar la cámara, y dos cámaras USB pueden no caber a la vez a
+  // calidad completa: se espera, se vuelve a probar y, al final, se pide menos calidad.
+  const pedir = async v => {
+    try { return await navigator.mediaDevices.getUserMedia({ video: v, audio }); }
+    catch (e) { return navigator.mediaDevices.getUserMedia({ video: v }); }
+  };
+  const poca = {...video, width:{ideal:640}, height:{ideal:360}, frameRate:{ideal:25}};
+  c.reducida = false;
+  let e;
+  for (const [espera, v] of [[0, video], [1200, video], [1200, poca]]) {
+    if (espera) await new Promise(r => setTimeout(r, espera));
+    if (c.turno !== turno) return null;
+    try { const st = await pedir(v); c.reducida = v === poca; return st; }
+    catch (x) { e = x; if (!OCUPADA.includes(x.name)) break; }
   }
+  console.warn('No se abrió la cámara', c.camName, e.name, e.message);
+  throw new Aviso(OCUPADA.includes(e.name) ? noAbre(c.cam === 'id' ? c.camName : '')
+    : e.name === 'NotFoundError' ? 'No hay ninguna cámara conectada.' : SIN_PERMISO);
 }
 async function encenderIP(c){
   const turno = c.turno, e = await estadoIP(c);
@@ -357,11 +369,13 @@ const camaras = () => dispositivos('videoinput');
 async function pedirPermiso(){
   if ((await camaras()).some(d => d.label)) return;
   try { (await navigator.mediaDevices.getUserMedia({ video: true })).getTracks().forEach(t => t.stop()); }
-  catch (e) { throw new Aviso(e.name === 'NotFoundError' ? 'No hay ninguna cámara conectada.' : e.name === 'NotReadableError' ? 'Otro programa está usando la cámara (Zoom, la app Cámara…). Ciérralo y vuelve a probar.' : SIN_PERMISO); }
+  catch (e) { throw new Aviso(e.name === 'NotFoundError' ? 'No hay ninguna cámara conectada.' : OCUPADA.includes(e.name) ? noAbre('') : SIN_PERMISO); }
 }
 const usadaPor = (id, menos) => id && canchas.find(c => c !== menos && (c.devId === id || (c.cam === 'id' && c.camId === id)));
+// Ni la cámara infrarroja de Windows Hello ni las virtuales (OBS…) sirven para grabar: no se eligen solas.
+const RARA = /\bIR\b|infra|virtual|\bOBS\b/i;
 async function elegirLibre(c){
-  const d = (await camaras()).find(d => d.label && d.deviceId && !usadaPor(d.deviceId, c));
+  const d = (await camaras()).find(d => d.label && d.deviceId && !RARA.test(d.label) && !usadaPor(d.deviceId, c));
   if (!d) return false;
   c.cam = 'id'; c.camId = d.deviceId; c.camName = d.label; guardarAjustes(); return true;
 }
@@ -574,7 +588,7 @@ function toast(t){ const el = $('toast'); el.textContent = t; el.classList.add('
 
 // ---------- Panel con todas las canchas ----------
 const crear = (tag, clase, texto) => { const e = document.createElement(tag); if (clase) e.className = clase; if (texto !== undefined) e.textContent = texto; return e; };
-const abrir = c => { location.hash = c ? c.id : ''; };
+const abrir = (c, parte) => { location.hash = c ? c.id + (parte ? '/' + parte : '') : ''; };   // parte: 'clips' o 'ajustes'
 function construirPanel(){
   $('panelLista').replaceChildren(...canchas.map(c => {
     const u = c.ui = {}, el = crear('article', 'cancha');
@@ -585,9 +599,10 @@ function construirPanel(){
     u.aviso = crear('p', 'aviso'); u.info = crear('p', 'info');
     const acts = crear('div', 'pbtns');
     u.accion = crear('button', 'pri'); u.accion.onclick = () => { if (c.estado === 'apagada') encender(c); else save(c); };
-    u.abrir = crear('button', '', 'Clips y ajustes'); u.abrir.onclick = () => abrir(c);
+    u.clips = crear('button', '', 'Ver clips'); u.clips.onclick = () => abrir(c, 'clips');
+    u.ajustes = crear('button', '', 'Ajustes'); u.ajustes.onclick = () => abrir(c, 'ajustes');
     u.qr = crear('button', '', 'Último QR'); u.qr.onclick = () => { const x = clipsDe(c).find(k => k.remote); if (x) showQR(x); };
-    acts.append(u.accion, u.abrir, u.qr); cuerpo.append(fila, u.aviso, u.info, acts); el.append(u.ver, cuerpo);
+    acts.append(u.accion, u.clips, u.ajustes, u.qr); cuerpo.append(fila, u.aviso, u.info, acts); el.append(u.ver, cuerpo);
     return el;
   }));
   $('agregar').hidden = canchas.length >= MAX_CANCHAS;
@@ -612,18 +627,21 @@ $('agregar').onclick = async () => {
 
 // ---------- Cambiar entre el panel y una cancha ----------
 function navegar(){
-  const c = canchas.find(x => x.id === location.hash.slice(1)) || null;
+  const [id, parte] = location.hash.slice(1).split('/'), c = canchas.find(x => x.id === id) || null;
   activa = c;
   $('panel').hidden = !!c; $('detalle').hidden = !c;
   $('quitar').hidden = canchas.length < 2; soltarQuitar();
   $('ajustesBox').open = false; $('camMsg').textContent = ''; $('nombreMsg').textContent = '';
   if (c) {
     const v = $('view'); v.getContext('2d').clearRect(0, 0, v.width, v.height);
-    $('cfgPista').value = c.pista; $('ajustesBox').open = !c.cam;
+    $('cfgPista').value = c.pista; $('ajustesBox').open = parte === 'ajustes' || !c.cam;
     listarCamaras(); rellenarIP(c);
   }
   render(); pintar(); scrollTo(0, 0);
+  if (c && parte === 'ajustes') verAjustes(); else if (c && parte === 'clips') $('clipsTit').scrollIntoView();
 }
+function verAjustes(){ $('ajustesBox').open = true; $('ajustesBox').scrollIntoView(); }
+$('otraCam').onclick = () => { verAjustes(); $('cfgCam').focus(); };
 addEventListener('hashchange', navegar);
 $('volver').onclick = () => abrir(null);
 
@@ -654,6 +672,7 @@ $('quitar').onclick = () => {
 // ---------- Pone en pantalla el estado de cada cancha ----------
 const aviso = c => c.error || (c.estado !== 'grabando' ? '' : c.sinSenal ? 'No llega la imagen de la cámara. Revisa el cable.'
   : c.negros >= SEGUNDOS_NEGROS ? 'La imagen se ve negra. Enciende la luz, destapa la cámara o revisa que sea la cámara correcta.'
+  : c.reducida ? 'Graba con menos calidad: esta computadora no pudo con las cámaras a calidad completa. Prueba a conectar la cámara USB en otro puerto.'
   : c.lenta ? 'La computadora va lenta y el vídeo puede verse a saltos. Cierra otros programas.' : '');
 const estadoTxt = c => c.estado === 'apagada' ? 'APAGADA' : c.estado === 'encendiendo' ? 'ENCENDIENDO' : c.sinSenal ? 'SIN SEÑAL' : 'GRABANDO';
 const poner = (el, t) => { if (el.textContent !== t) el.textContent = t; };
@@ -679,7 +698,7 @@ function pintar(){
     return;
   }
   const c = activa, on = c.estado === 'grabando', s = grabado(c), p = enPausa(c), t = aviso(c);
-  $('startBox').hidden = on; $('start').disabled = c.estado === 'encendiendo';
+  $('startBox').hidden = on; $('start').disabled = c.estado === 'encendiendo'; $('otraCam').hidden = !(c.estado === 'apagada' && c.error);
   poner($('camErr'), on ? '' : t || (c.estado === 'encendiendo' ? 'Encendiendo…' : 'La cámara graba sin parar. Cuando pase algo bueno, pulsa el botón y se guardan los últimos 50 segundos.'));
   poner($('camAviso'), on ? t : '');
   $('save').disabled = !on || p > 0;

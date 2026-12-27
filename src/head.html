@@ -131,7 +131,8 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
 .pbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:6px}
 .pbtns button,.btnTer{font:600 15px Inter,sans-serif;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer}
 .pbtns .pri{flex:1 1 100%;min-height:54px;background:var(--ball);color:#0b1a00;border:0;font:italic 800 24px 'Barlow Condensed',sans-serif;text-transform:uppercase}
-.pbtns button:not(.pri){flex:1 1 40%}
+.pbtns button:not(.pri){flex:1 1 28%}
+#otraCam{margin-top:12px}
 .pbtns .pri:disabled{filter:grayscale(1) brightness(.55);cursor:not-allowed}
 .volver{margin:0 0 12px}
 .pie{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
@@ -178,6 +179,7 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
           <h1>Cada <span>puntazo</span>, guardado</h1>
           <p id="camErr">La cámara graba sin parar. Cuando pase algo bueno, pulsa el botón y te llevas los últimos 50 segundos.</p>
           <button class="btnStart" id="start">Encender cámara</button>
+          <div><button class="btnTer" id="otraCam" hidden>Elegir otra cámara</button></div>
         </div>
       </div>
     </div>
@@ -217,7 +219,7 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
     </div>
     <p id="quitarMsg" role="status"></p>
   </details>
-  <h2>Clips de esta cancha <span id="count"></span></h2>
+  <h2 id="clipsTit">Clips de esta cancha <span id="count"></span></h2>
   <div class="clips" id="clips"></div>
   </section>
   <div class="mode" id="mode"></div>
