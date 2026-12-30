@@ -19,6 +19,12 @@ a.dl,button.dl{display:block;width:100%;text-align:center;background:var(--ball)
 .tip{font-size:14px}
 a.sec{display:block;text-align:center;color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:14px;text-decoration:none;font-weight:700;margin:0 0 12px}
 ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+button.sh{display:block;width:100%;background:var(--ball);color:#0b1a00;font:800 19px system-ui,sans-serif;padding:16px;border-radius:12px;margin:0 0 10px;border:0;cursor:pointer}
+button.sh:disabled{opacity:.6}
+#dl{background:transparent;color:var(--ink);border:1px solid var(--line);margin:0 0 12px;font-size:17px;padding:14px}
+#msg:empty{display:none}
+#msg{color:var(--ink);font-weight:600}
+#player video{margin-bottom:16px}
 li button{width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;color:var(--ink);font:inherit;cursor:pointer;text-align:left}
 li button.on{border-color:var(--ball)}
 li b{font-size:22px;font-variant-numeric:tabular-nums}
@@ -34,6 +40,9 @@ button:focus-visible,a:focus-visible{outline:3px solid var(--ball);outline-offse
   <p id="sub">Cargando…</p>
   <div id="player" hidden>
     <video id="video" controls playsinline preload="metadata"></video>
+    <button class="sh" id="shW" type="button">Compartir por WhatsApp</button>
+    <button class="sh" id="shI" type="button">Compartir en Instagram</button>
+    <p id="msg" role="status"></p>
     <a class="dl" id="dl" href="#">Descargar vídeo</a>
     <a class="sec" id="dlv" href="#" hidden>Descargar para Instagram / TikTok</a>
     <p class="tip">En iPhone: pulsa Descargar, abre la flecha azul de descargas, toca el vídeo y luego Compartir → Guardar vídeo.</p>
@@ -59,6 +68,55 @@ const dayName = d => {
   if (d === k(y)) return 'Ayer';
   return `${Number(d.slice(6, 8))} de ${MESES[Number(d.slice(4, 6)) - 1]}`;
 };
+
+// ---------- Compartir ----------
+// El móvil solo deja abrir su menú de compartir justo después de un toque. Bajar el vídeo puede
+// tardar más que eso: entonces el botón cambia a "Listo" y se comparte con un segundo toque.
+let actual = null;   // el clip que se está viendo: { id, name, url, vurl }
+const bajados = new Map();
+const BOTONES = { shW: ['Compartir por WhatsApp', 'WhatsApp'], shI: ['Compartir en Instagram', 'Instagram'] };
+const puedeVideo = (() => { try { return !!navigator.canShare && navigator.canShare({ files: [new File([new Uint8Array(1)], 'a.mp4', { type: 'video/mp4' })] }); } catch (e) { return false; } })();
+function soltar(){ for (const b in BOTONES) { $(b).textContent = BOTONES[b][0]; $(b).disabled = false; } $('msg').textContent = ''; }
+async function bajar(url, avance){
+  if (bajados.has(url)) return bajados.get(url);
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.status);
+  const total = Number(r.headers.get('content-length')) || 0, partes = [];
+  let n = 0;
+  for (const lector = r.body.getReader();;) {
+    const { value, done } = await lector.read();
+    if (done) break;
+    partes.push(value); n += value.length;
+    if (total) avance(Math.min(99, Math.round(n / total * 100)));
+  }
+  const blob = new Blob(partes, { type: 'video/mp4' });
+  bajados.clear(); bajados.set(url, blob);   // solo el último, para no llenar la memoria del móvil
+  return blob;
+}
+async function compartir(boton){
+  const c = actual, b = $(boton), app = BOTONES[boton][1], vertical = boton === 'shI' && c.vurl;
+  const enlace = `${location.origin}${location.pathname}?c=${encodeURIComponent(ref)}&p=${encodeURIComponent(slug)}&id=${encodeURIComponent(c.id)}`;
+  if (!puedeVideo) {
+    if (boton === 'shW') { location.href = 'https://wa.me/?text=' + encodeURIComponent(`¡Mira mi puntazo! ${enlace}`); return; }
+    $('msg').textContent = 'Este navegador no puede mandar el vídeo a Instagram. Descárgalo aquí abajo y súbelo desde Instagram.'; return;
+  }
+  soltar(); $('shW').disabled = $('shI').disabled = true; b.textContent = 'Preparando el vídeo…';
+  let file;
+  try {
+    const blob = await bajar(vertical ? c.vurl : c.url, p => { if (actual === c) b.textContent = `Preparando el vídeo… ${p} %`; });
+    file = new File([blob], vertical ? c.name.replace(/\.mp4$/i, '') + ' (vertical).mp4' : c.name, { type: 'video/mp4' });
+  } catch (e) { if (actual === c) { soltar(); $('msg').textContent = 'No se pudo preparar el vídeo. Revisa tu conexión y vuelve a probar.'; } return; }
+  if (actual !== c) return;
+  soltar();
+  try { await navigator.share({ files: [file] }); }
+  catch (e) {
+    if (actual !== c || e.name === 'AbortError') return;   // cerró el menú sin compartir
+    if (e.name === 'NotAllowedError') { b.textContent = `Listo: toca para elegir ${app}`; return; }
+    $('msg').textContent = 'No se pudo abrir el menú de compartir. Usa el botón de descargar.';
+  }
+}
+$('shW').onclick = () => compartir('shW');
+$('shI').onclick = () => compartir('shI');
 
 function fail(msg){ $('sub').textContent = msg; $('reload').hidden = false; }
 
@@ -92,6 +150,8 @@ async function load(){
     $('dl').href = base + `${slug}/${c.id}.mp4?download=${encodeURIComponent(name)}`;
     const hasV = typeof c.vertical === 'string' && c.vertical === `${slug}/${c.id}_v.mp4`;
     $('dlv').hidden = !hasV;
+    soltar(); $('msg').textContent = puedeVideo ? 'En el menú que se abre, elige WhatsApp o Instagram.' : '';
+    actual = { id: c.id, name, url: base + `${slug}/${c.id}.mp4`, vurl: hasV ? base + c.vertical : '' };
     if (hasV) $('dlv').href = base + `${c.vertical}?download=${encodeURIComponent(name.replace(/\.mp4$/i, '') + ' (vertical).mp4')}`;
     for (const b of document.querySelectorAll('li button')) b.classList.toggle('on', b.dataset.id === c.id);
   };

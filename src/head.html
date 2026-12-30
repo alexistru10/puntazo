@@ -11,7 +11,7 @@
    IDEA: la pantalla de repetición de un estadio
    PICTURE: la cámara en vivo con el marcador de Puntazo encima
    COLOUR: azul noche, amarillo pelota, toque rojo de "en directo"
-   LAYOUT: barra de marcador, vídeo grande + botón, clips debajo */
+   LAYOUT: barra de marcador; panel con una tarjeta por cancha; dentro, vídeo grande + botón y clips debajo */
 :root{--bg:#06141f;--panel:#0c2233;--line:#1b3b54;--ink:#f4f8fc;--soft:#8fb0c9;--ball:#dff23a;--red:#ff3b3b}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:
@@ -33,7 +33,7 @@ main{max-width:1120px;margin:0 auto;padding:16px max(4vw,14px) 60px}
 @keyframes b{50%{opacity:.25}}
 .stage{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:16px;align-items:stretch}
 .cam{position:relative;background:#000;border-radius:14px;overflow:hidden;aspect-ratio:16/9;box-shadow:0 20px 50px rgba(0,0,0,.5),inset 0 0 0 1px var(--line)}
-.cam canvas{width:100%;height:100%;display:block}
+.cam canvas{width:100%;height:100%;display:block;object-fit:contain}
 .start{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:20px;background:linear-gradient(160deg,#0f3a5c,#06141f)}
 .start h1{font:italic 800 clamp(34px,6vw,56px)/1 'Barlow Condensed',sans-serif;margin:0 0 6px;text-transform:uppercase}
 .start h1 span{color:var(--ball)}
@@ -54,8 +54,8 @@ details{margin-top:14px;color:var(--soft);font-size:14px}
 summary{cursor:pointer;min-height:32px;display:inline-flex;align-items:center}
 .cfg{display:flex;flex-wrap:wrap;gap:12px;margin-top:8px}
 .cfg label{display:flex;flex-direction:column;gap:4px;flex:1 1 200px}
-.cfg input{font:16px Inter,sans-serif;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:#071827;color:var(--ink)}
-#toast{position:fixed;left:50%;top:18px;transform:translate(-50%,-90px);background:var(--ball);color:#0b1a00;font:italic 800 22px 'Barlow Condensed',sans-serif;text-transform:uppercase;padding:12px 26px;border-radius:999px;transition:transform .25s;z-index:9;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+.cfg input,.cfg select{font:16px Inter,sans-serif;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:#071827;color:var(--ink)}
+#toast{position:fixed;left:50%;top:18px;transform:translate(-50%,-90px);background:var(--ball);color:#0b1a00;font:italic 800 22px 'Barlow Condensed',sans-serif;text-transform:uppercase;padding:12px 26px;border-radius:999px;transition:transform .25s;z-index:11;max-width:92vw;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.4)}
 #toast.show{transform:translate(-50%,0)}
 h2{font:italic 800 30px/1 'Barlow Condensed',sans-serif;text-transform:uppercase;margin:36px 0 14px;display:flex;align-items:baseline;gap:12px}
 h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;color:var(--soft)}
@@ -67,7 +67,7 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
 .clip .num{font:italic 800 24px/1 'Barlow Condensed',sans-serif;color:var(--ball)}
 .clip .when{font-size:14px;color:var(--soft);text-align:right}
 .acts{display:flex;flex-wrap:wrap;gap:8px}
-.acts a{flex:1 1 40%;padding:0 10px}
+.acts a{flex:1 1 40%;min-width:max-content;padding:0 10px}
 .acts a,.acts button{flex:1;display:grid;place-items:center;min-height:44px;border-radius:10px;font:600 15px Inter,sans-serif;text-decoration:none;cursor:pointer}
 .acts a{background:var(--ink);color:var(--bg)}
 .acts button{flex:0 0 auto;padding:0 14px;background:transparent;color:var(--soft);border:1px solid var(--line)}
@@ -88,6 +88,10 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
 .warn{background:#ff3b3b;color:#fff;border-radius:12px;padding:14px 18px;margin-bottom:16px;font-weight:600}
 .warn a{color:#fff}
 .btnSec{font:600 15px Inter,sans-serif;background:var(--ball);color:#0b1a00;border:0;border-radius:10px;min-height:44px;padding:0 18px;cursor:pointer;margin-top:12px}
+.found{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.found button{font:600 15px Inter,sans-serif;background:#071827;color:var(--ink);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 14px;cursor:pointer}
+#camMsg:empty{display:none}
+#ipMsg,#camMsg{color:var(--ink);font-weight:600}
 .btnSec:disabled{opacity:.5;cursor:not-allowed}
 .poster{position:fixed;inset:0;background:rgba(3,10,16,.85);display:none;place-items:center;padding:16px;z-index:10;overflow:auto}
 .poster.show{display:grid}
@@ -103,7 +107,51 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
 .pacts button{font:600 16px Inter,sans-serif;border:0;border-radius:10px;min-height:44px;padding:0 22px;cursor:pointer;background:#06141f;color:#fff}
 .pacts button.pri{background:var(--ball);color:#0b1a00}
 @media print{body>*{display:none!important}#poster{display:grid!important;position:static;background:#fff;padding:0}.sheet{width:100%;box-shadow:none}.pacts{display:none}.sheet .pbrand{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
-@media(max-width:780px){.stage{grid-template-columns:1fr}.side{flex-direction:row;flex-wrap:wrap}#save{width:150px;height:150px;font-size:26px}.meter{flex:1 1 160px}.club{order:3;flex-basis:100%}}
+[hidden]{display:none!important}
+.cab{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin:24px 0 16px}
+.cab h2{margin:0}
+.cab .btnSec{margin:0}
+.panel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.panel:has(>:nth-child(3)){grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr))}
+.cancha{background:var(--panel);border-radius:14px;overflow:hidden;box-shadow:inset 0 0 0 1px var(--line);display:flex;flex-direction:column}
+.ver{position:relative;display:block;width:100%;aspect-ratio:16/9;padding:0;border:0;background:#000;cursor:pointer;color:var(--soft);font:600 16px Inter,sans-serif}
+.ver:focus-visible{outline-offset:-3px}
+.ver canvas{width:100%;height:100%;display:block;object-fit:contain}
+.ver .tapa{position:absolute;inset:0;display:grid;place-items:center;background:linear-gradient(160deg,#0f3a5c,#06141f)}
+.cuerpo{padding:14px 16px 16px;display:flex;flex-direction:column;gap:8px;flex:1}
+.cuerpo p{margin:0}
+.fila{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.fila h3{font:800 28px/1.05 'Barlow Condensed',sans-serif;margin:0;overflow-wrap:anywhere}
+.chip{flex:0 0 auto;background:#33475a;color:#fff;border-radius:6px;padding:6px 10px;font:800 15px/1 'Barlow Condensed',sans-serif;letter-spacing:.8px}
+.chip.on{background:var(--red)}
+.info{font-size:14px;color:var(--soft)}
+.aviso{background:#4a3a08;color:#ffe9a8;border-radius:8px;padding:8px 12px;font-size:14px;font-weight:600}
+.aviso:empty{display:none}
+#discoAviso{margin:0 0 16px;font-size:15px}
+#discoAviso.grave{background:var(--red);color:#fff}
+#limpMsg{color:var(--ink);font-weight:600}
+#limpOk{margin-top:0}
+.cuenta{overflow-x:auto}
+.cuenta table{border-collapse:collapse;width:100%;background:var(--panel);border-radius:14px;overflow:hidden;font-variant-numeric:tabular-nums}
+.cuenta th,.cuenta td{padding:10px 16px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+.cuenta th:first-child,.cuenta td:first-child{text-align:left}
+.cuenta thead th{color:var(--soft);font-weight:600;font-size:14px}
+.cuenta tbody th{font-weight:600}
+.cuenta tr:last-child>*{border-bottom:0}
+.cuenta .suma>*{color:var(--ball);font-weight:600}
+#camAviso{margin:12px 0 0;font-size:15px}
+.pbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:6px}
+.pbtns button,.btnTer{font:600 15px Inter,sans-serif;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer}
+.pbtns .pri{flex:1 1 100%;min-height:54px;background:var(--ball);color:#0b1a00;border:0;font:italic 800 24px 'Barlow Condensed',sans-serif;text-transform:uppercase}
+.pbtns button:not(.pri){flex:1 1 28%}
+#otraCam{margin-top:12px}
+.pbtns .pri:disabled{filter:grayscale(1) brightness(.55);cursor:not-allowed}
+.volver{margin:0 0 12px}
+.pie{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+#nombreMsg:empty,#quitarMsg:empty{display:none}
+#nombreMsg{color:#ffb4b4;font-weight:600}
+.qr .qpista{font:800 26px/1.1 'Barlow Condensed',sans-serif;color:#06141f;margin:6px 0 2px}
+@media(max-width:780px){.panel{grid-template-columns:1fr}.stage{grid-template-columns:1fr}.side{flex-direction:row;flex-wrap:wrap}#save{width:150px;height:150px;font-size:26px}.meter{flex:1 1 160px}.club{order:3;flex-basis:100%}}
 @media(prefers-reduced-motion:reduce){.live .dot{animation:none}#toast{transition:none}}
 </style>
 </head>
@@ -114,13 +162,33 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
       <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13" fill="#0b1a00"/><circle cx="15" cy="15" r="11" fill="#dff23a"/><path d="M6 9c5 4 5 8 0 12M24 9c-5 4-5 8 0 12" stroke="#0b1a00" stroke-width="1.8" fill="none"/></svg>
       PUNTAZO
     </div>
-    <div class="club"><span id="clubTxt">Mi club de pádel</span><small id="pistaTxt">Pista 1</small></div>
+    <div class="club"><span id="clubTxt">Mi club de pádel</span><small id="pistaTxt"></small></div>
     <div class="clock" id="clock">--:--:--</div>
     <div class="live off" id="live"><span class="dot"></span><span id="liveTxt">APAGADA</span></div>
   </div>
 
   <div class="warn" id="modeWarn" hidden>Así no sale el QR para el móvil. Cierra esta pestaña y abre Puntazo con doble clic en <b>Iniciar Puntazo.bat</b> (o, si ya lo tienes abierto, entra en <a href="http://localhost:8080">localhost:8080</a>).</div>
 
+  <section id="panel">
+  <p class="aviso" id="discoAviso" role="status"></p>
+    <div class="cab"><h2>Canchas</h2><button class="btnSec" id="todas">Encender las cámaras</button></div>
+    <div class="panel" id="panelLista"></div>
+    <div class="pie"><button class="btnTer" id="agregar">+ Agregar cancha</button></div>
+    <h2 id="cuentaTit">Clips por día <span id="cuentaHoy"></span></h2>
+    <div class="cuenta" id="cuenta"></div>
+    <details id="clubBox">
+      <summary>Ajustes del club</summary>
+      <div class="cfg"><label>Nombre del club<input id="cfgClub" maxlength="32"></label></div>
+      <div class="cfg"><label>Borrar solos los clips viejos<select id="limpDias"></select></label></div>
+      <p id="limpMsg" role="status"></p>
+      <button class="btnSec" id="limpOk" hidden>Guardar</button>
+      <p id="discoTxt"></p>
+      <p>Puntazo graba mientras esta pestaña esté abierta. Puedes usar otras ventanas, pero no cierres esta.</p>
+    </details>
+  </section>
+
+  <section id="detalle" hidden>
+  <button class="btnTer volver" id="volver">← Todas las canchas</button>
   <div class="stage">
     <div class="cam">
       <canvas id="view" width="1280" height="720"></canvas>
@@ -129,36 +197,57 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
           <h1>Cada <span>puntazo</span>, guardado</h1>
           <p id="camErr">La cámara graba sin parar. Cuando pase algo bueno, pulsa el botón y te llevas los últimos 50 segundos.</p>
           <button class="btnStart" id="start">Encender cámara</button>
+          <div><button class="btnTer" id="otraCam" hidden>Elegir otra cámara</button></div>
         </div>
       </div>
     </div>
     <div class="side">
-      <button id="save" disabled>¡Puntazo!<small>Guarda los últimos 50 s</small></button>
+      <button id="save" disabled>¡Puntazo!<small id="saveTxt">Guarda los últimos 50 s</small></button>
       <div class="meter"><div class="track"><div class="fill" id="fill"></div></div><div class="lbl" id="mlbl">Esperando cámara</div></div>
-      <div class="hint">También con la barra espaciadora o un botón inalámbrico</div>
+      <div class="hint" id="teclas"></div>
     </div>
   </div>
 
-  <details>
-    <summary>Ajustes de la pista</summary>
+  <p class="aviso" id="camAviso" role="status"></p>
+  <details id="ajustesBox">
+    <summary>Ajustes de la cancha</summary>
     <div class="cfg">
-      <label>Nombre del club<input id="cfgClub" maxlength="32"></label>
-      <label>Pista<input id="cfgPista" maxlength="20"></label>
+      <label>Nombre de la cancha<input id="cfgPista" maxlength="20"></label>
+      <label>Cámara<select id="cfgCam"></select></label>
     </div>
-    <p>Los clips se borran solos a las 24 horas, aquí y en la carpeta "clips".</p>
-    <button class="btnSec" id="posterBtn">Cartel con el QR de esta pista</button>
+    <p id="nombreMsg" role="status"></p>
+    <button class="btnSec" id="camBuscar" hidden>Ver las cámaras conectadas</button>
+    <p id="camMsg" role="status"></p>
+    <div id="ipBox" hidden>
+      <button class="btnSec" id="ipBuscar">1. Buscar cámara</button>
+      <div class="found" id="ipLista"></div>
+      <div class="cfg">
+        <label>Dirección de la cámara<input id="ipDir" placeholder="192.168.1.64" autocomplete="off" spellcheck="false"></label>
+        <label>Usuario<input id="ipUser" autocomplete="off" spellcheck="false" placeholder="admin"></label>
+        <label>Contraseña de la cámara<input id="ipPass" type="password" autocomplete="new-password"></label>
+      </div>
+      <button class="btnSec" id="ipProbar">2. Probar y guardar</button>
+      <p id="ipMsg" role="status"></p>
+      <p>La contraseña se guarda solo en esta computadora.</p>
+    </div>
+    <div class="pie">
+      <button class="btnTer" id="posterBtn">Cartel con el QR de esta cancha</button>
+      <button class="btnTer" id="apagarBtn">Apagar cámara</button>
+      <button class="btnTer" id="quitar">Quitar esta cancha</button>
+    </div>
+    <p id="quitarMsg" role="status"></p>
   </details>
-  <div class="mode" id="mode"></div>
-
-  <h2>Tus clips <span id="count"></span></h2>
+  <h2 id="clipsTit">Clips de esta cancha <span id="count"></span></h2>
   <div class="clips" id="clips"></div>
+  </section>
+  <div class="mode" id="mode"></div>
 </main>
 <div id="toast"></div>
-<div class="poster" id="poster" role="dialog" aria-modal="true" aria-label="Cartel QR de la pista">
+<div class="poster" id="poster" role="dialog" aria-modal="true" aria-label="Cartel QR de la cancha">
   <div class="sheet">
     <div class="pbrand">PUNTAZO</div>
     <h3>¿Hiciste un puntazo?</h3>
-    <p class="lead">Escanea con tu móvil y descarga los clips de hoy de esta pista</p>
+    <p class="lead">Escanea con tu móvil y descarga los clips de hoy de esta cancha</p>
     <div class="pq" id="posterQR"></div>
     <div class="pname" id="posterPista"></div>
     <div class="pclub" id="posterClub"></div>
@@ -169,6 +258,7 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
 <div class="qr" id="qr" role="dialog" aria-modal="true" aria-labelledby="qrTitle">
   <div class="card">
     <h3 id="qrTitle">¡Llévate tu puntazo!</h3>
+    <div class="qpista" id="qrPista"></div>
     <p id="qrHint">Escanea con la cámara del móvil</p>
     <div class="code" id="qrCode"></div>
     <div class="url" id="qrUrl"></div>
