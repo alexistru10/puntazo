@@ -7,7 +7,7 @@ const OPCIONES = [0, 1, 2, 3, 7, 15, 30];   // días que se guardan los clips; 0
 const DIA = 864e5, GB = 1e9;
 const POCO = 15 * GB, MUY_POCO = 3 * GB;     // espacio libre con el que se avisa
 const MB_POR_CLIP = 100e6;                   // clip + vertical, en la carpeta y en Chrome (para estimar)
-const ARCHIVO = /^puntazo_(\d{8}-\d{6}-\d{3})(_v)?\.(mp4|json|mp4\.part)$/;
+const ARCHIVO = /^puntazo_(\d{8}-\d{6}-\d{3})(_v)?\.(mp4|json|jpg|mp4\.part)$/;
 
 const fechaDe = id => new Date(+id.slice(0, 4), id.slice(4, 6) - 1, +id.slice(6, 8), +id.slice(9, 11), +id.slice(11, 13), +id.slice(13, 15)).getTime();
 

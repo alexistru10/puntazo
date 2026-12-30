@@ -35,6 +35,7 @@ const validId = id => /^[0-9]{8}-[0-9]{6}-[0-9]{3}$/.test(id);
 const fileOf = id => path.join(CLIPS, `puntazo_${id}.mp4`);
 const infoOf = id => path.join(CLIPS, `puntazo_${id}.json`);
 const vertOf = id => path.join(CLIPS, `puntazo_${id}_v.mp4`);
+const miniOf = id => path.join(CLIPS, `puntazo_${id}.jpg`);   // miniatura
 const vertName = id => nameOf(id).replace(/\.mp4$/i, '') + ' (vertical).mp4';
 // Nombre bonito para la descarga (lo manda la app; si no, uno por defecto).
 function infoRead(id) {
@@ -88,6 +89,7 @@ a.sec{display:block;text-align:center;color:var(--ink);border:1px solid var(--li
 .tip{font-size:14px}
 ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
 li a{display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;color:var(--ink);text-decoration:none}
+li img{width:112px;aspect-ratio:16/9;object-fit:cover;border-radius:8px;background:#000}
 li b{font-size:22px;font-variant-numeric:tabular-nums}li span{color:var(--ball);font-weight:700}
 .empty{background:var(--panel);border-radius:12px;padding:22px;text-align:center;color:var(--soft)}
 </style></head><body><main>
@@ -119,7 +121,7 @@ function clipIds() {
   return files.map(f => (/^puntazo_([0-9]{8}-[0-9]{6}-[0-9]{3})\.mp4$/.exec(f) || [])[1]).filter(Boolean);
 }
 const nubeOrError = require('./nube').createNube({ root: ROOT, archivos: {
-  clip: fileOf, vertical: vertOf, ids: clipIds,
+  clip: fileOf, vertical: vertOf, mini: miniOf, ids: clipIds,
   info: id => { const i = infoRead(id); return { ...i, slug: i.slug || slugify(i.pista) }; },
 } });
 const nube = nubeOrError.error ? null : nubeOrError;   // null si no hay internet configurado
@@ -149,7 +151,7 @@ function pistaPage(slug) {
 <video src="/v/${last}" controls playsinline preload="metadata"></video>
 <a class="dl" href="/v/${last}?dl=1" download="${esc(nameOf(last))}">Descargar vídeo</a>
 ${IOS_TIP}
-${rest.length ? `<h2>Anteriores</h2><ul>${rest.map(id => `<li><a href="/c/${id}"><b>${hora(id)}</b><span>Ver y descargar</span></a></li>`).join('')}</ul>` : ''}
+${rest.length ? `<h2>Anteriores</h2><ul>${rest.map(id => `<li><a href="/c/${id}">${fs.existsSync(miniOf(id)) ? `<img src="/m/${id}" alt="">` : ''}<b>${hora(id)}</b><span>Ver y descargar</span></a></li>`).join('')}</ul>` : ''}
 <button class="dl" onclick="location.reload()">Actualizar</button>`);
 }
 
@@ -223,6 +225,22 @@ function saveVertical(req, res, id) {
   });
 }
 
+// Miniatura (JPEG pequeño) que la app saca de cada clip, para la lista del móvil.
+function saveMini(req, res, id) {
+  const partes = [];
+  let size = 0;
+  req.on('data', c => { size += c.length; if (size > 300e3) { partes.length = 0; if (!res.headersSent) send(res, 413, 'application/json', '{}'); return req.destroy(); } partes.push(c); });
+  req.on('end', () => {
+    const b = Buffer.concat(partes);
+    if (b[0] !== 0xff || b[1] !== 0xd8) return send(res, 400, 'application/json', '{}');
+    fs.writeFile(miniOf(id), b, err => {
+      if (err) return send(res, 500, 'application/json', '{}');
+      if (nube) nube.encolar(id);
+      send(res, 200, 'application/json', '{"ok":true}');
+    });
+  });
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
@@ -250,6 +268,10 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && (m = /^\/p\/([a-z0-9-]{1,40})$/.exec(p))) return send(res, 200, 'text/html; charset=utf-8', pistaPage(m[1]));
   if (req.method === 'GET' && (m = /^\/v\/([\w-]+)$/.exec(p)) && validId(m[1])) return sendVideo(req, res, m[1], url.searchParams.has('dl'), url.searchParams.has('vertical'));
   if (req.method === 'POST' && (m = /^\/api\/clips\/([\w-]+)\/vertical$/.exec(p)) && validId(m[1]) && fs.existsSync(fileOf(m[1]))) return saveVertical(req, res, m[1]);
+  if (req.method === 'POST' && (m = /^\/api\/clips\/([\w-]+)\/mini$/.exec(p)) && validId(m[1]) && fs.existsSync(fileOf(m[1]))) return saveMini(req, res, m[1]);
+  if (req.method === 'GET' && (m = /^\/m\/([\w-]+)$/.exec(p)) && validId(m[1])) {
+    return fs.readFile(miniOf(m[1]), (err, b) => err ? send(res, 404, 'text/plain', '') : send(res, 200, 'image/jpeg', b, { 'Cache-Control': 'max-age=86400' }));
+  }
   send(res, 404, 'text/plain; charset=utf-8', 'No encontrado');
 });
 

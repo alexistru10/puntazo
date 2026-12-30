@@ -5375,7 +5375,7 @@ function addClip(cancha, blob, secs){
 }
 function persist(c){
   if (!db || !clips.includes(c)) return;
-  try { store('readwrite').put({id: c.id, cancha: c.cancha, date: c.date, secs: c.secs, blob: c.blob, club: c.club, pista: c.pista, remote: c.remote, nube: c.nube, sid: c.sid, pend: c.pend, vblob: c.vblob}); } catch(e){}
+  try { store('readwrite').put({id: c.id, cancha: c.cancha, date: c.date, secs: c.secs, blob: c.blob, club: c.club, pista: c.pista, remote: c.remote, nube: c.nube, sid: c.sid, pend: c.pend, mini: c.mini, vblob: c.vblob}); } catch(e){}
 }
 
 // ---------- Compartir por QR (solo si se abrió con "Iniciar Puntazo") ----------
@@ -5492,10 +5492,43 @@ async function upload(c){
     const j = await r.json();
     c.remote = j.url; c.nube = !!j.nube; c.sid = j.id; c.pend = !!j.pendiente;
     persist(c); render(c.cancha); pintar(); leerRegistro();
+    mandarMini(c).then(() => { if (c.mini) persist(c); });
     if (c.pend) { c.nuevo = true; vigilar(); } else anunciar(c);   // con internet, el QR sale al terminar la subida
   } catch (e) {
     console.error(e); toast(`${c.pista}: no se pudo preparar el QR. ¿Está abierta la ventana negra?`);
   }
+}
+
+// ---------- Miniatura para la lista del móvil ----------
+// Una imagen pequeña de casi al final del clip, que es cuando se pulsa el botón.
+async function sacarMini(blob){
+  const v = document.createElement('video'), url = URL.createObjectURL(blob);
+  const espera = que => new Promise((ok, no) => {
+    const t = setTimeout(() => no(new Error('miniatura: tardó demasiado')), 8000);
+    v.addEventListener(que, () => { clearTimeout(t); ok(); }, { once: true });
+    v.addEventListener('error', () => { clearTimeout(t); no(new Error('miniatura: vídeo no legible')); }, { once: true });
+  });
+  try {
+    v.muted = true; v.preload = 'auto';
+    const cargado = espera('loadeddata'); v.src = url; await cargado;
+    const movido = espera('seeked'); v.currentTime = Math.max(0, (v.duration || 0) - 3); await movido;
+    const k = document.createElement('canvas'); k.width = 320; k.height = Math.round(320 * v.videoHeight / v.videoWidth) || 180;
+    k.getContext('2d').drawImage(v, 0, 0, k.width, k.height);
+    return await new Promise(r => k.toBlob(r, 'image/jpeg', .72));
+  } finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); }
+}
+// Si falla, el clip se comparte igual, sin imagen.
+async function mandarMini(c){
+  if (!SERVER || !c.sid || c.mini) return;
+  try {
+    const b = await sacarMini(c.blob);
+    const r = b && await fetch(`/api/clips/${c.sid}/mini`, { method: 'POST', headers: {'Content-Type': 'image/jpeg'}, body: b });
+    if (r && (r.ok || r.status === 404)) c.mini = true;   // 404: el clip ya no está en la carpeta
+  } catch (e) { console.warn(e); }
+}
+// Los clips guardados antes de que hubiera miniaturas, de uno en uno.
+async function minisPendientes(){
+  for (const c of [...clips]) if (c.sid && !c.mini) { await mandarMini(c); if (c.mini) persist(c); }
 }
 
 // El QR sale solo si no tapa el de otra cancha, no interrumpe a quien está viendo otra y no hay uno más nuevo.
@@ -5712,7 +5745,7 @@ openDB().then(d => {
     clips = [...clips, ...q.result.filter(c => !ya.has(c.id)).map(c => ({ ...c, cancha: c.cancha || 'c1' }))].sort((a,b) => b.id - a.id);
     // Clips de hasta 2 días que se quedaron sin subir, también los de versiones anteriores.
     for (const c of clips) if (c.sid && !c.nube && c.pend === undefined) c.pend = true;
-    cleanOld(); render(); pintar(); vigilar();
+    cleanOld(); render(); pintar(); vigilar(); minisPendientes();
   };
 });
 // Los clips viejos desaparecen de aquí solo si se eligieron los días en "Ajustes del club".
