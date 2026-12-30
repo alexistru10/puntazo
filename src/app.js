@@ -10,7 +10,8 @@ const MAX_CANCHAS = 9;    // una por cada tecla de número
 
 // ---------- Ajustes: el club y sus canchas ----------
 // Todas las canchas viven en esta misma página: así siguen grabando a la vez,
-// se mire la que se mire. Lo que se guarda de cada una: id, pista (su nombre), cam, camId y camName.
+// se mire la que se mire. Lo que se guarda de cada una: id, pista (su nombre), cam, camId y camName,
+// y mic, micId y micName. mic: '' (automático), 'id' (el elegido) o 'no' (sin sonido).
 // cam: 'web' (la predeterminada de Chrome), 'id' (la elegida), 'ip' (cámara de red) o '' (sin elegir).
 const nuevoId = () => 'c' + Date.now().toString(36);
 function leerAjustes(){
@@ -27,20 +28,21 @@ const canchas = ajustes.canchas.map(crearCancha);
 let activa = null;        // la cancha que se está viendo; null = el panel con todas
 let clips = [];
 
-function crearCancha({ id, pista, cam, camId = '', camName = '' }){
+function crearCancha({ id, pista, cam, camId = '', camName = '', mic = '', micId = '', micName = '' }){
   return {
-    id, pista, cam, camId, camName,
+    id, pista, cam, camId, camName, mic, micId, micName,
     estado: 'apagada',    // 'apagada', 'encendiendo' o 'grabando'
     error: '', turno: 0, volver: false,
     devId: '', stream: null, ip: null,
     vEnc: null, aEnc: null, vMeta: null, aMeta: null, vMux: '', aMux: '', aInfo: null, size: null,
+    aTurno: 0, aStream: null, aError: '', micEn: '', micTxt: '', nivel: 0, ultimoSonido: 0,
     vChunks: [], aChunks: [], lienzo: null, marcador: null, marcaDe: '',
     ultimoFotograma: 0, sinSenal: false, negros: 0, vistos: 0, saltados: 0, lenta: false, reducida: false, pausaHasta: 0, n: 0,
     ui: null
   };
 }
 function guardarAjustes(){
-  try { localStorage.setItem('puntazo-canchas', JSON.stringify({ club, canchas: canchas.map(({ id, pista, cam, camId, camName }) => ({ id, pista, cam, camId, camName })) })); } catch(e){}
+  try { localStorage.setItem('puntazo-canchas', JSON.stringify({ club, canchas: canchas.map(({ id, pista, cam, camId, camName, mic, micId, micName }) => ({ id, pista, cam, camId, camName, mic, micId, micName })) })); } catch(e){}
 }
 const numero = c => canchas.indexOf(c) + 1;
 const clipsDe = c => clips.filter(x => x.cancha === c.id);
@@ -106,12 +108,6 @@ function ponerMarcador(c, ctx){
   ctx.drawImage(c.marcador, 0, 0);
 }
 
-async function firstSupported(list, Klass){
-  for (const [cfg, mux] of list) {
-    try { const r = await Klass.isConfigSupported(cfg); if (r.supported) return [cfg, mux]; } catch(e){}
-  }
-  return [null, null];
-}
 // ---------- Grabación en bucle, un codificador por cancha ----------
 // Cada fotograma se dibuja con el marcador encima, se comprime una vez
 // y se guarda en una "cinta" de 54 s.
@@ -240,7 +236,7 @@ async function startIP(c){
 }
 
 async function startWebcam(c, stream){
-  const turno = c.turno, vt = stream.getVideoTracks()[0], at = stream.getAudioTracks()[0];
+  const turno = c.turno, vt = stream.getVideoTracks()[0];
   vt.onended = () => {
     if (c.turno !== turno) return;
     apagar(c); c.volver = true;
@@ -250,28 +246,189 @@ async function startWebcam(c, stream){
   const onFrame = await prepareVideo(c, (st.width || 1280) & ~1, (st.height || 720) & ~1);
   if (c.turno !== turno) return;
   pump(vt, onFrame);
-  if (!at) return;
-  const as = at.getSettings();
-  const ab = { sampleRate: as.sampleRate || 48000, numberOfChannels: Math.min(as.channelCount || 1, 2), bitrate: 128000 };
-  const [aCfg, aMux] = await firstSupported([[{...ab, codec: 'mp4a.40.2'}, 'aac'], [{...ab, codec: 'opus'}, 'opus']], AudioEncoder);
-  if (!aCfg || c.turno !== turno) return;
-  c.aInfo = ab; c.aMux = aMux;
-  const enc = c.aEnc = new AudioEncoder({
-    output: (k, meta) => { if (c.turno !== turno) return; if (meta && meta.decoderConfig) c.aMeta = meta; c.aChunks.push({c: k, w: performance.now()}); trim(c.aChunks, false); },
-    error: e => { console.error(e); if (c.aEnc === enc) c.aEnc = null; }
-  });
-  enc.configure(aCfg);
-  pump(at, data => { if (enc.state === 'configured') enc.encode(data); data.close(); });
 }
+
+// ---------- Sonido: cada cancha con su micrófono ----------
+// Va aparte de la cámara: se puede cambiar o perder el micrófono sin cortar el vídeo.
+// Los micrófonos se abren de uno en uno, para que dos canchas no elijan a la vez el mismo.
+let colaSonido = Promise.resolve();
+const ponerSonido = c => colaSonido = colaSonido.then(() => abrirSonido(c)).catch(e => console.error(e));
+
+function cerrarSonido(c){
+  c.aTurno++;
+  if (c.aStream) c.aStream.getTracks().forEach(t => t.stop());
+  try { if (c.aEnc && c.aEnc.state !== 'closed') c.aEnc.close(); } catch(e){}
+  c.aStream = c.aEnc = c.aMeta = null; c.aChunks = []; c.aError = c.micEn = c.micTxt = ''; c.nivel = 0;
+}
+
+// Ni las mezclas internas de Windows ni los micrófonos virtuales oyen la cancha.
+const MIC_RARO = /virtual|\bOBS\b|stereo mix|mezcla est[eé]reo|cable output/i;
+const usbId = s => (/\(([0-9a-f]{4}:[0-9a-f]{4})\)\s*$/i.exec(s || '') || [])[1];
+function micDeCamara(mic, cam){
+  if (mic.groupId && mic.groupId === cam.groupId) return true;
+  const a = usbId(mic.label), b = usbId(cam.label);
+  if (a && b) return a.toLowerCase() === b.toLowerCase();
+  const n = nombreCam(cam.label).toLowerCase();
+  return n.length > 3 && mic.label.toLowerCase().includes(n);
+}
+async function microfonos(){
+  const todos = await dispositivos('audioinput');
+  return { reales: todos.filter(d => d.label && d.deviceId && !['default', 'communications'].includes(d.deviceId)), pre: todos.find(d => d.deviceId === 'default') };
+}
+// Automático: el micrófono de su propia cámara. Si no tiene, uno que no sea de otra cámara
+// ni lo use otra cancha (el de la laptop, por ejemplo).
+async function elegirMicro(c){
+  const { reales, pre } = await microfonos(), cams = await camaras();
+  if (c.mic === 'id') {
+    const m = reales.find(d => d.deviceId === c.micId) || reales.find(d => d.label === c.micName);
+    if (m && m.deviceId !== c.micId) { c.micId = m.deviceId; guardarAjustes(); }
+    return m;
+  }
+  const mia = cams.find(d => d.deviceId === c.devId);
+  const propio = mia && reales.find(m => micDeCamara(m, mia));
+  if (propio) return propio;
+  const libres = reales.filter(m => !MIC_RARO.test(m.label) && !cams.some(d => d !== mia && micDeCamara(m, d)) && !canchas.some(x => x !== c && x.micEn === m.deviceId));
+  return (pre && libres.find(m => m.groupId && m.groupId === pre.groupId)) || libres[0];
+}
+
+async function abrirSonido(c){
+  if (c.estado !== 'grabando' || c.cam === 'ip') return;
+  cerrarSonido(c);
+  if (c.mic === 'no') return;
+  const turno = c.aTurno, vigente = () => c.aTurno === turno;
+  const fallo = t => { if (vigente()) { cerrarSonido(c); c.aError = t; pintar(); } };
+  const pedir = audio => navigator.mediaDevices.getUserMedia({ audio });
+  try {
+    // Sin permiso, Chrome no dice qué micrófonos hay.
+    if (!(await microfonos()).reales.length) (await pedir(true)).getTracks().forEach(t => t.stop());
+    if (!vigente()) return;
+    const m = await elegirMicro(c);
+    if (!vigente()) return;
+    if (!m) return fallo(c.mic === 'id' ? `Sin sonido: no encuentro el micrófono "${nombreCam(c.micName)}". Conéctalo o elige otro en "Ajustes".`
+      : 'Sin sonido: no hay un micrófono libre para esta cancha. Conecta uno o elígelo en "Ajustes".');
+    // Sin los filtros para llamadas: borrarían los golpes de la pelota.
+    const cfg = { deviceId: { exact: m.deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: true };
+    let st;
+    try { st = await pedir(cfg); }
+    catch (e) { if (!OCUPADA.includes(e.name)) throw e; await new Promise(r => setTimeout(r, 1000)); if (!vigente()) return; st = await pedir(cfg); }
+    if (!vigente()) { st.getTracks().forEach(t => t.stop()); return; }
+    c.aStream = st; c.micEn = m.deviceId; c.micTxt = nombreCam(m.label); c.ultimoSonido = performance.now();
+    const at = st.getAudioTracks()[0];
+    at.onended = () => fallo('Sin sonido: se desconectó el micrófono. Vuelve a conectarlo y sonará solo.');
+    pump(at, comprimirSonido(c, vigente, () => fallo('Sin sonido: esta computadora no pudo comprimir el sonido de este micrófono. Prueba con otro en "Ajustes".')));
+    listarMicros(); pintar();
+  } catch (e) {
+    console.warn('No se abrió el micrófono', e.name, e.message);
+    fallo(e.name === 'NotAllowedError' ? 'Sin sonido: falta el permiso del micrófono. Dáselo en Chrome (icono junto a la dirección) y en Windows: Configuración, Privacidad, Micrófono.'
+      : e.name === 'NotFoundError' ? 'Sin sonido: no hay ningún micrófono conectado.'
+      : 'Sin sonido: Windows no deja abrir el micrófono. Cierra otros programas que lo usen o elige otro en "Ajustes".');
+  }
+}
+
+// Devuelve la función que recibe cada trocito de sonido. Todo pasa a un solo canal, y la hora
+// de cada trozo es la del reloj de la página, igual que en el vídeo, para que vayan a la vez.
+function comprimirSonido(c, vigente, alFallar){
+  let enc = null, preparando = false, opciones = null, sig = 0, ritmo = 0;   // sig: hora (µs) del próximo trozo
+  const codificar = (muestras, ts) => {
+    const d = new AudioData({ format: 'f32-planar', sampleRate: ritmo, numberOfFrames: muestras.length, numberOfChannels: 1, timestamp: Math.round(ts), data: muestras });
+    enc.encode(d); d.close();
+  };
+  const silencio = us => {
+    for (let n = Math.round(us * ritmo / 1e6); n > 0; n -= ritmo) { const m = new Float32Array(Math.min(n, ritmo)); codificar(m, sig); sig += m.length * 1e6 / ritmo; }
+  };
+  const preparar = async () => {
+    preparando = true; enc = null;
+    if (!opciones) {
+      const ab = { sampleRate: ritmo, numberOfChannels: 1, bitrate: 128000 };
+      opciones = [];
+      for (const x of [[{...ab, codec: 'mp4a.40.2'}, 'aac'], [{...ab, codec: 'opus'}, 'opus']])
+        try { if ((await AudioEncoder.isConfigSupported(x[0])).supported) opciones.push(x); } catch(e){}
+      if (!vigente()) return;
+    }
+    const op = opciones.shift();
+    if (!op) return alFallar();
+    const nuevo = new AudioEncoder({
+      output: (k, meta) => {
+        if (!vigente() || enc !== nuevo) return;
+        if (meta && meta.decoderConfig) c.aMeta = meta;
+        c.aChunks.push({c: k, w: k.timestamp / 1000}); trim(c.aChunks, false);
+      },
+      error: e => { console.warn('Compresor de sonido:', e.message); if (vigente() && enc === nuevo) preparar(); }
+    });
+    try { nuevo.configure(op[0]); } catch(e) { return preparar(); }
+    c.aChunks = []; c.aMeta = null; c.aInfo = op[0]; c.aMux = op[1]; c.aEnc = enc = nuevo;
+    // Lo grabado antes de abrir el micrófono se rellena con silencio: así el sonido no se adelanta.
+    const ahora = performance.now();
+    sig = Math.max(ahora - KEEP * 1000, c.vChunks.length ? c.vChunks[0].w : ahora) * 1000;
+    silencio(ahora * 1000 - sig);
+    preparando = false;
+  };
+  return d => {
+    if (!vigente()) { d.close(); return; }
+    const n = d.numberOfFrames, canales = d.numberOfChannels, m = new Float32Array(n), parte = new Float32Array(n);
+    for (let i = 0; i < canales; i++) { d.copyTo(parte, { planeIndex: i, format: 'f32-planar' }); for (let j = 0; j < n; j++) m[j] += parte[j] / canales; }
+    const r = d.sampleRate; d.close();
+    let pico = 0; for (let j = 0; j < n; j++) pico = Math.max(pico, Math.abs(m[j]));
+    c.nivel = Math.max(pico, c.nivel * .96);
+    if (pico > 1e-4) c.ultimoSonido = performance.now();   // un micrófono que funciona siempre tiene algo de ruido
+    if (preparando) return;
+    if (r !== ritmo) { ritmo = r; opciones = null; preparar(); return; }
+    if (!enc || enc.state !== 'configured') return;
+    try {
+      const falta = performance.now() * 1000 - n * 1e6 / ritmo - sig;
+      if (falta > 300000) silencio(falta);   // hubo un corte: se rellena para no desfasarse del vídeo
+      codificar(m, sig); sig += n * 1e6 / ritmo;
+    } catch(e) { console.warn(e); preparar(); }
+  };
+}
+
+const SEGUNDOS_MUDO = 6;
+const mudo = c => c.aStream && performance.now() - c.ultimoSonido > SEGUNDOS_MUDO * 1000;
+const avisoSonido = c => c.aError || (mudo(c) ? `El micrófono "${c.micTxt}" no capta nada. Revisa que no esté silenciado (en Windows o con la tecla de micrófono del teclado) o elige otro en "Ajustes".` : '');
+function pintarSonido(c, caja, txt, barra){
+  const on = c.estado === 'grabando';
+  caja.hidden = !on; if (!on) return;
+  barra.hidden = !c.aStream;
+  // Escala en decibelios: de -60 (nada) a 0 (lo máximo).
+  barra.style.setProperty('--n', Math.round(Math.max(0, Math.min(1, 1 + Math.log10(c.nivel || 1e-9) / 3)) * 100) + '%');
+  poner(txt, c.cam === 'ip' ? (c.aChunks.length ? 'Sonido: el de la cámara IP' : 'La cámara IP no manda sonido')
+    : c.mic === 'no' ? 'Sin sonido (elegido en Ajustes)' : c.aStream ? c.micTxt : c.aError ? 'Sin sonido' : 'Buscando el micrófono…');
+}
+
+async function listarMicros(){
+  const c = activa; if (!c) return;
+  const { reales } = await microfonos();
+  if (activa !== c) return;
+  const ops = [['', 'Automático (el de su cámara)']];
+  for (const m of reales) {
+    const otra = canchas.find(x => x !== c && x.micEn === m.deviceId);
+    ops.push(['id:' + m.deviceId, nombreCam(m.label) + (otra ? ` (lo usa ${otra.pista})` : ''), m.label]);
+  }
+  if (c.mic === 'id' && !reales.some(m => m.deviceId === c.micId)) ops.push(['id:' + c.micId, nombreCam(c.micName) + ' (no conectado)', c.micName]);
+  ops.push(['no', 'Sin sonido']);
+  $('cfgMic').replaceChildren(...ops.map(([valor, texto, nombre]) => {
+    const o = document.createElement('option'); o.value = valor; o.textContent = texto; if (nombre) o.dataset.nombre = nombre; return o;
+  }));
+  $('cfgMic').value = c.mic === 'id' ? 'id:' + c.micId : c.mic;
+  $('micBox').hidden = c.cam === 'ip';
+}
+$('cfgMic').onchange = e => {
+  const c = activa, v = e.target.value;
+  if (v.startsWith('id:')) { c.mic = 'id'; c.micId = v.slice(3); c.micName = e.target.selectedOptions[0].dataset.nombre; }
+  else c.mic = v;
+  guardarAjustes(); e.target.blur();
+  if (c.estado === 'grabando') ponerSonido(c);
+};
 
 // ---------- Encender y apagar una cancha (sin tocar las demás) ----------
 function apagar(c){
   c.turno++; c.estado = 'apagada'; c.error = ''; c.volver = false; c.sinSenal = false; c.devId = '';
   if (c.stream) c.stream.getTracks().forEach(t => t.stop());
   if (c.ip) c.ip.parar();
+  cerrarSonido(c);
   if (c.alApagar) c.alApagar();
-  for (const e of [c.vEnc, c.aEnc]) try { if (e && e.state !== 'closed') e.close(); } catch(x){}
-  c.stream = c.ip = c.alApagar = c.vEnc = c.aEnc = c.vMeta = c.aMeta = null; c.vChunks = []; c.aChunks = []; c.negros = 0; c.lenta = false;
+  try { if (c.vEnc && c.vEnc.state !== 'closed') c.vEnc.close(); } catch(x){}
+  c.stream = c.ip = c.alApagar = c.vEnc = c.vMeta = null; c.vChunks = []; c.negros = 0; c.lenta = false;
   pintar();
 }
 
@@ -292,6 +449,7 @@ async function encender(c){
     }
     if (c.turno !== turno) return;
     c.estado = 'grabando'; c.error = ''; c.ultimoFotograma = performance.now();
+    if (c.cam !== 'ip') ponerSonido(c);
     listarCamaras();
   } catch (e) {
     if (c.turno !== turno) return;
@@ -330,13 +488,10 @@ async function abrirWebcam(c, turno){
     if (otra) throw new Aviso(`Esa cámara ya la usa ${otra.pista}. Elige otra en "Ajustes de la cancha".`);
     video.deviceId = { exact: id };
   }
-  const audio = canchas.length > 1 ? await microfonoPara(id) : true;
   // Windows a veces tarda en soltar la cámara, y dos cámaras USB pueden no caber a la vez a
   // calidad completa: se espera, se vuelve a probar y, al final, se pide menos calidad.
-  const pedir = async v => {
-    try { return await navigator.mediaDevices.getUserMedia({ video: v, audio }); }
-    catch (e) { return navigator.mediaDevices.getUserMedia({ video: v }); }
-  };
+  // El micrófono se abre aparte (ver ponerSonido): si falla, la cámara sigue grabando y se avisa.
+  const pedir = v => navigator.mediaDevices.getUserMedia({ video: v });
   const poca = {...video, width:{ideal:640}, height:{ideal:360}, frameRate:{ideal:25}};
   c.reducida = false;
   let e;
@@ -386,21 +541,9 @@ async function buscarElegida(c){
   if (d) { if (c.camId !== d.deviceId) { c.camId = d.deviceId; guardarAjustes(); } return d.deviceId; }
   return l.length && !l.some(d => d.label) ? c.camId : '';   // sin permiso todavía: Chrome lo pedirá al encender
 }
-// Con varias canchas, el sonido sale del micrófono de su propia cámara. Si no tiene, de uno que
-// no sea de otra cámara (el de la laptop); y si no hay, el vídeo va sin sonido.
-async function microfonoPara(camId){
-  const cams = await camaras(), mics = await dispositivos('audioinput');
-  const grupo = (cams.find(d => d.deviceId === camId) || {}).groupId;
-  const ajenos = new Set(cams.map(d => d.groupId).filter(Boolean));
-  const reales = mics.filter(d => !['default', 'communications'].includes(d.deviceId));
-  if (!mics.some(d => d.label)) return true;   // aún sin permiso para el micrófono
-  const pre = mics.find(d => d.deviceId === 'default');
-  const libres = reales.filter(d => !ajenos.has(d.groupId));
-  const m = (grupo && reales.find(d => d.groupId === grupo)) || (pre && libres.find(d => d.groupId === pre.groupId)) || libres[0];
-  return m ? { deviceId: { exact: m.deviceId } } : false;
-}
 const nombreCam = s => String(s || '').replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '');
 async function listarCamaras(){
+  listarMicros();
   const c = activa; if (!c) return;
   const sel = $('cfgCam'), l = (await camaras()).filter(d => d.label && d.deviceId);
   if (c.cam === 'id') await buscarElegida(c);
@@ -423,6 +566,7 @@ async function listarCamaras(){
 }
 if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', async () => {
   listarCamaras();
+  for (const c of canchas) if (c.estado === 'grabando' && c.cam !== 'ip' && c.mic !== 'no' && !c.aStream) ponerSonido(c);
   for (const c of canchas) if (c.volver && c.estado === 'apagada' && (c.cam !== 'id' || await buscarElegida(c))) {
     await encender(c);
     if (c.estado === 'apagada') { c.volver = true; pintar(); }   // aún no estaba lista: se espera al siguiente aviso
@@ -530,7 +674,7 @@ function save(c){
   }
   const vs = vChunks.slice(i);
   // En la cámara IP, vídeo y sonido comparten reloj: se corta por la hora de la cámara.
-  const as = c.ip ? aChunks.filter(x => x.c.timestamp >= vs[0].c.timestamp) : c.aEnc && aMeta ? aChunks.filter(x => x.w >= vs[0].w) : [];
+  const as = c.ip ? aChunks.filter(x => x.c.timestamp >= vs[0].c.timestamp) : aMeta ? aChunks.filter(x => x.w >= vs[0].w) : [];
   try {
     const out = new Mp4Muxer.ArrayBufferTarget();
     const mux = new Mp4Muxer.Muxer({
@@ -547,7 +691,7 @@ function save(c){
     c.pausaHasta = performance.now() + PAUSA*1000;
     const clip = addClip(c, new Blob([out.buffer], {type: 'video/mp4'}), secs);
     queueVertical(clip, { vs, as, vMeta, aMeta, aMux, aInfo, vMux });
-    toast(canchas.length > 1 ? `${c.pista}: ¡puntazo guardado!` : '¡Puntazo guardado!');
+    toast((canchas.length > 1 ? `${c.pista}: ¡puntazo guardado!` : '¡Puntazo guardado!') + (as.length ? '' : ' (sin sonido)'));
   } catch (e) {
     console.error(e); toast(`${c.pista}: no se pudo guardar el clip (${e && e.message || e})`);
   }
@@ -596,13 +740,13 @@ function construirPanel(){
     u.ver.append(u.canvas, u.tapa); u.ver.onclick = () => abrir(c);
     const cuerpo = crear('div', 'cuerpo'), fila = crear('div', 'fila');
     u.nombre = crear('h3'); u.chip = crear('span', 'chip'); fila.append(u.nombre, u.chip);
-    u.aviso = crear('p', 'aviso'); u.info = crear('p', 'info');
+    u.aviso = crear('p', 'aviso'); u.sonido = crear('p', 'sonido'); u.sonTxt = crear('span'); u.sonBar = crear('i'); u.sonido.append(u.sonBar, u.sonTxt); u.info = crear('p', 'info');
     const acts = crear('div', 'pbtns');
     u.accion = crear('button', 'pri'); u.accion.onclick = () => { if (c.estado === 'apagada') encender(c); else save(c); };
     u.clips = crear('button', '', 'Ver clips'); u.clips.onclick = () => abrir(c, 'clips');
     u.ajustes = crear('button', '', 'Ajustes'); u.ajustes.onclick = () => abrir(c, 'ajustes');
     u.qr = crear('button', '', 'Último QR'); u.qr.onclick = () => { const x = clipsDe(c).find(k => k.remote); if (x) showQR(x); };
-    acts.append(u.accion, u.clips, u.ajustes, u.qr); cuerpo.append(fila, u.aviso, u.info, acts); el.append(u.ver, cuerpo);
+    acts.append(u.accion, u.clips, u.ajustes, u.qr); cuerpo.append(fila, u.aviso, u.sonido, u.info, acts); el.append(u.ver, cuerpo);
     return el;
   }));
   $('agregar').hidden = canchas.length >= MAX_CANCHAS;
@@ -673,7 +817,7 @@ $('quitar').onclick = () => {
 const aviso = c => c.error || (c.estado !== 'grabando' ? '' : c.sinSenal ? 'No llega la imagen de la cámara. Revisa el cable.'
   : c.negros >= SEGUNDOS_NEGROS ? 'La imagen se ve negra. Enciende la luz, destapa la cámara o revisa que sea la cámara correcta.'
   : c.reducida ? 'Graba con menos calidad: esta computadora no pudo con las cámaras a calidad completa. Prueba a conectar la cámara USB en otro puerto.'
-  : c.lenta ? 'La computadora va lenta y el vídeo puede verse a saltos. Cierra otros programas.' : '');
+  : c.lenta ? 'La computadora va lenta y el vídeo puede verse a saltos. Cierra otros programas.' : avisoSonido(c));
 const estadoTxt = c => c.estado === 'apagada' ? 'APAGADA' : c.estado === 'encendiendo' ? 'ENCENDIENDO' : c.sinSenal ? 'SIN SEÑAL' : 'GRABANDO';
 const poner = (el, t) => { if (el.textContent !== t) el.textContent = t; };
 function pintar(){
@@ -689,7 +833,7 @@ function pintar(){
       poner(u.nombre, c.pista); u.ver.setAttribute('aria-label', `Ver ${c.pista}`);
       poner(u.chip, estadoTxt(c)); u.chip.classList.toggle('on', on && !c.sinSenal);
       u.tapa.hidden = on; poner(u.tapa, c.estado === 'encendiendo' ? 'Encendiendo…' : 'Cámara apagada');
-      poner(u.aviso, t);
+      poner(u.aviso, t); pintarSonido(c, u.sonido, u.sonTxt, u.sonBar);
       poner(u.info, (suyos.length ? `${suyos.length} clip${suyos.length > 1 ? 's' : ''} · último a las ${hhmmss(new Date(suyos[0].date)).slice(0, 5)}` : 'Sin clips todavía') + ` · tecla ${numero(c)}`);
       poner(u.accion, c.estado === 'apagada' ? 'Encender' : p ? `Listo en ${p} s` : '¡Puntazo!');
       u.accion.disabled = c.estado === 'encendiendo' || (on && p > 0);
@@ -700,7 +844,7 @@ function pintar(){
   const c = activa, on = c.estado === 'grabando', s = grabado(c), p = enPausa(c), t = aviso(c);
   $('startBox').hidden = on; $('start').disabled = c.estado === 'encendiendo'; $('otraCam').hidden = !(c.estado === 'apagada' && c.error);
   poner($('camErr'), on ? '' : t || (c.estado === 'encendiendo' ? 'Encendiendo…' : 'La cámara graba sin parar. Cuando pase algo bueno, pulsa el botón y se guardan los últimos 50 segundos.'));
-  poner($('camAviso'), on ? t : '');
+  poner($('camAviso'), on ? t : ''); pintarSonido(c, $('sonido'), $('sonTxt'), $('sonBar'));
   $('save').disabled = !on || p > 0;
   poner($('saveTxt'), p ? `Listo de nuevo en ${p} s` : 'Guarda los últimos 50 s');
   $('fill').style.width = (s / CLIP * 100) + '%';
