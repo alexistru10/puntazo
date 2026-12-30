@@ -10,6 +10,10 @@ const BUCKET = 'clips';
 // Máximo de días que un clip sigue en internet. DIAS_EN_INTERNET puede bajarlo, pero no subirlo:
 // las configuraciones ya instaladas traen un 7 de cuando ese era el límite.
 const MAX_DIAS = 2;
+// Los vídeos se suben por trozos: si se corta internet, se sigue desde el último trozo y no desde cero.
+const TROZO = 6 * 1024 * 1024;   // Supabase exige exactamente 6 MB
+const SIN_RESPUESTA = Number(process.env.PUNTAZO_ESPERA_RED) || 45000;
+const ESPERAS = (process.env.PUNTAZO_REINTENTOS || '3000,6000,12000,30000,60000').split(',').map(Number);
 
 // Lee puntazo-config.txt. Devuelve {error} con el motivo en palabras sencillas si algo falta.
 function readConfig(file) {
@@ -40,28 +44,49 @@ function readConfig(file) {
   };
 }
 
-function request(cfg, method, urlPath, body, headers = {}) {
+// Fallo que no es de la conexión: Supabase contestó que no quiere ese archivo o esa petición.
+class Rechazo extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+// Con estos códigos el problema es del servicio entero (caído, saturado o clave mala), no de un clip concreto.
+const esGeneral = e => !(e instanceof Rechazo) || e.status >= 500 || [401, 402, 403, 408, 429].includes(e.status);
+
+function request(cfg, method, urlPath, body, headers = {}, onSent) {
   return new Promise((resolve, reject) => {
     const u = new URL(cfg.url + urlPath);
     const lib = u.protocol === 'http:' ? http : https;
     const req = lib.request(u, {
       method,
+      agent: false,   // conexión nueva cada vez: reutilizar una que el otro lado ya cerró da "read ECONNRESET"
       // Las claves nuevas (sb_secret_...) van solo en "apikey"; las clásicas (JWT) también en Authorization.
       headers: { ...(cfg.key.startsWith('sb_') ? {} : { Authorization: `Bearer ${cfg.key}` }), apikey: cfg.key, ...headers, ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}) },
-      timeout: 120000,
+      timeout: SIN_RESPUESTA,
     }, res => {
       const chunks = [];
       res.on('data', c => chunks.push(c));
-      res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', reject);
+      res.on('aborted', () => reject(new Error('conexión cortada')));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') }));
     });
     req.on('timeout', () => req.destroy(new Error('tiempo agotado')));
     req.on('error', reject);
-    if (body) req.write(body);
-    req.end();
+    if (!body) return req.end();
+    // En pedazos pequeños, para saber cuánto va y para que el límite de tiempo cuente solo si no avanza nada.
+    const buf = Buffer.from(body);
+    let i = 0;
+    const seguir = () => {
+      while (i < buf.length) {
+        const fin = Math.min(i + 65536, buf.length), hayHueco = req.write(buf.subarray(i, fin));
+        i = fin;
+        if (onSent) onSent(i);
+        if (!hayHueco) return req.once('drain', seguir);
+      }
+      req.end();
+    };
+    seguir();
   });
 }
 
-function createNube({ root, log = console.log }) {
+// "archivos" dice dónde está cada clip en esta computadora: { clip(id), vertical(id), info(id), ids() }
+function createNube({ root, archivos, log = console.log }) {
   const cfg = readConfig(path.join(root, 'puntazo-config.txt'));
   if (cfg.error) return { error: cfg.error };
   const indexFile = path.join(root, 'clips', 'nube.json');
@@ -74,13 +99,13 @@ function createNube({ root, log = console.log }) {
 
   async function ensureBucket() {
     const r = await request(cfg, 'POST', '/storage/v1/bucket', JSON.stringify({ id: BUCKET, name: BUCKET, public: true }), { 'Content-Type': 'application/json' });
-    if (r.status === 401 || r.status === 403 || /signature|Invalid Compact JWS|invalid api key|Unauthorized/i.test(r.text)) throw new Error(`Supabase no acepta la clave (${r.status}): revisa que sea la service_role completa`);
-    if (r.status >= 300 && !/already exists|Duplicate|409/i.test(r.text + r.status)) throw new Error(`no se pudo preparar el almacén (${r.status}): ${r.text.slice(0, 200)}`);
+    if (r.status === 401 || r.status === 403 || /signature|Invalid Compact JWS|invalid api key|Unauthorized/i.test(r.text)) throw new Rechazo(401, `Supabase no acepta la clave (${r.status}): revisa que sea la service_role completa`);
+    if (r.status >= 300 && !/already exists|Duplicate|409/i.test(r.text + r.status)) throw new Rechazo(r.status, `no se pudo preparar el almacén (${r.status}): ${r.text.slice(0, 200)}`);
   }
 
   async function putFile(objPath, body, type) {
     const r = await request(cfg, 'POST', `/storage/v1/object/${BUCKET}/${objPath}`, body, { 'Content-Type': type, 'x-upsert': 'true', 'cache-control': 'no-cache' });
-    if (r.status >= 300) throw new Error(`subida rechazada (${r.status}): ${r.text.slice(0, 200)}`);
+    if (r.status >= 300) throw new Rechazo(r.status, `subida rechazada (${r.status}): ${r.text.slice(0, 200)}`);
   }
 
   // index.json de cada pista: lo que lee la página pública para mostrar los clips.
@@ -90,27 +115,170 @@ function createNube({ root, log = console.log }) {
     await putFile(`${slug}/index.json`, JSON.stringify({ actualizado: new Date().toISOString(), clips: list }), 'application/json');
   }
 
-  async function upload(id, file, info) {
-    const slug = info.slug;
-    await putFile(`${slug}/${id}.mp4`, fs.readFileSync(file), 'video/mp4');
-    entries.push({ id, slug, pista: info.pista, club: info.club, name: info.name, at: Date.now() });
-    saveIndex();
-    await publishIndex(slug);
-    return clipUrl(slug, id);
+  // Sube un vídeo por trozos (protocolo TUS). "t" guarda por dónde iba, para seguir ahí después de un corte.
+  // Devuelve false si lo deja a medias porque "ceder" dice que hay algo más urgente.
+  async function putVideo(objPath, file, t, ceder) {
+    const fd = await fs.promises.open(file, 'r');
+    try {
+      const size = t.total = (await fd.stat()).size;
+      const TUS = { 'Tus-Resumable': '1.0.0' };
+      let offset = 0;
+      if (t.ruta) {
+        const r = await request(cfg, 'HEAD', t.ruta, null, TUS);
+        if (r.status >= 500 || r.status === 429) throw new Rechazo(r.status, `Supabase no responde bien (${r.status})`);
+        const o = Number(r.headers['upload-offset']);
+        if (r.status < 300 && Number.isInteger(o)) offset = o;
+        else t.ruta = '';   // caducó: se empieza de nuevo
+      }
+      if (!t.ruta) {
+        const b64 = x => Buffer.from(x).toString('base64');
+        const r = await request(cfg, 'POST', '/storage/v1/upload/resumable', null, {
+          ...TUS, 'Upload-Length': String(size), 'Content-Length': '0', 'x-upsert': 'true',
+          'Upload-Metadata': `bucketName ${b64(BUCKET)},objectName ${b64(objPath)},contentType ${b64('video/mp4')},cacheControl ${b64('no-cache')}`,
+        });
+        if (r.status === 201 && r.headers.location) {
+          const l = new URL(r.headers.location, cfg.url + '/storage/v1/upload/resumable');
+          t.ruta = l.pathname + l.search;
+        } else if ([400, 404, 405, 501].includes(r.status)) {
+          // Este proyecto no admite subir por trozos: de una sola vez, como antes.
+          await putFile(objPath, await fs.promises.readFile(file), 'video/mp4');
+          return true;
+        } else throw new Rechazo(r.status, `subida rechazada (${r.status}): ${r.text.slice(0, 200)}`);
+      }
+      t.enviado = offset;
+      while (offset < size) {
+        if (ceder && ceder()) return false;
+        const trozo = Buffer.alloc(Math.min(TROZO, size - offset));
+        await fd.read(trozo, 0, trozo.length, offset);
+        const base = offset;
+        const r = await request(cfg, 'PATCH', t.ruta, trozo, { ...TUS, 'Upload-Offset': String(offset), 'Content-Type': 'application/offset+octet-stream' }, n => { t.enviado = base + n; });
+        if (r.status >= 300) {
+          if (r.status < 500 && r.status !== 429) t.ruta = '';
+          throw new Rechazo(r.status, `subida rechazada (${r.status}): ${r.text.slice(0, 200)}`);
+        }
+        const o = Number(r.headers['upload-offset']);
+        if (!(o > offset)) { t.ruta = ''; throw new Error('Supabase no confirmó lo subido'); }
+        offset = t.enviado = o;
+      }
+      t.ruta = '';
+      return true;
+    } finally { await fd.close(); }
   }
 
-  async function uploadVertical(id, file, info) {
-    const e = entries.find(x => x.id === id);
-    if (!e) throw new Error('el clip normal aún no está en internet');
-    await putFile(`${e.slug}/${id}_v.mp4`, fs.readFileSync(file), 'video/mp4');
-    e.v = true; saveIndex();
-    await publishIndex(e.slug);
+  // ---------- Cola de subidas: una a la vez, y se reintenta hasta que salga ----------
+  // Lo pendiente se deduce de la carpeta clips y de nube.json, así que sobrevive a cerrar Puntazo.
+  const cola = new Map();   // id -> { t, tv, intentos, desde, error }
+  const status = { ok: false, msg: 'conectando…' };
+  const entrada = id => entries.find(e => e.id === id);
+  const existe = f => { try { return fs.statSync(f).size > 0; } catch (e) { return false; } };
+  // En internet de verdad: el vídeo subido y apuntado en la lista que lee la página pública.
+  const enInternet = id => { const e = entrada(id); return !!e && e.pub !== false; };
+  const faltaVertical = id => { const e = entrada(id); return !!e && !e.v && existe(archivos.vertical(id)); };
+  const vencido = id => {
+    const m = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(id);
+    return !m || new Date(m[1], m[2] - 1, m[3], m[4], m[5], m[6]).getTime() < Date.now() - cfg.dias * 864e5;
+  };
+
+  // Primero los clips normales (hay jugadores esperando el QR) y después los verticales. El más nuevo, antes.
+  function siguiente() {
+    const listos = [...cola.keys()].filter(id => cola.get(id).desde <= Date.now()).sort().reverse();
+    return listos.find(id => !enInternet(id)) || listos[0];
   }
+  const hayUrgente = () => { const id = siguiente(); return !!id && !enInternet(id); };
+
+  async function subir(id) {
+    const x = cola.get(id), info = archivos.info(id);
+    if (!enInternet(id)) {
+      let e = entrada(id);
+      if (!e) {
+        if (!existe(archivos.clip(id))) { cola.delete(id); return; }   // ya se borró de la computadora
+        await putVideo(`${info.slug}/${id}.mp4`, archivos.clip(id), x.t);
+        e = { id, slug: info.slug, pista: info.pista, club: info.club, name: info.name, at: Date.now(), pub: false };
+        entries.push(e); saveIndex();
+      }
+      await publishIndex(e.slug);
+      delete e.pub; saveIndex();
+      log(`  Subido a internet: ${clipUrl(e.slug, id)}`);
+    } else if (faltaVertical(id)) {
+      const e = entrada(id);
+      if (!await putVideo(`${e.slug}/${id}_v.mp4`, archivos.vertical(id), x.tv, hayUrgente)) return;
+      e.v = true;
+      try { await publishIndex(e.slug); } catch (err) { delete e.v; throw err; }
+      saveIndex();
+      log('  Versión vertical subida a internet.');
+    }
+    x.intentos = 0; x.error = '';
+    if (enInternet(id) && !faltaVertical(id)) cola.delete(id);
+  }
+
+  let despertar = () => {}, preparado = false, fallos = 0, limpiar = false, revisado = 0;
+  const dormir = ms => new Promise(res => { const t = setTimeout(res, ms); despertar = () => { clearTimeout(t); res(); }; });
+  const conectado = () => {
+    if (!status.ok) log('  Internet: conectado. Los QR funcionan desde cualquier sitio.');
+    fallos = 0; revisado = Date.now(); status.ok = true; status.msg = 'conectado';
+  };
+
+  function encolar(id) {
+    if (!cola.has(id)) cola.set(id, { t: {}, tv: {}, intentos: 0, desde: 0, error: '' });
+    if (status.ok) despertar();   // sin conexión se respeta la espera entre reintentos
+  }
+
+  async function trabajar() {
+    for (;;) {
+      let id;
+      try {
+        if (!preparado) { await ensureBucket(); preparado = true; conectado(); }
+        id = siguiente();
+        if (id) { await subir(id); conectado(); }
+        else if (limpiar) {
+          limpiar = false;
+          try { await cleanOld(); } catch (e) { if (esGeneral(e)) throw e; log(`  Internet: no se pudo borrar lo viejo (${e.message})`); }
+          conectado();
+        }
+        // Sin nada que subir, se comprueba la conexión cada minuto para que el aviso de la pantalla sea cierto.
+        else if (!status.ok || Date.now() - revisado >= 60000) {
+          const r = await request(cfg, 'GET', `/storage/v1/bucket/${BUCKET}`);
+          if (r.status >= 300) throw new Rechazo(r.status >= 500 ? r.status : 401, `Supabase respondió ${r.status}`);
+          conectado();
+        } else await dormir(Math.max(200, Math.min(60000 - (Date.now() - revisado), ...[...cola.values()].map(x => x.desde - Date.now()))));
+      } catch (e) {
+        const x = id && cola.get(id);
+        if (x) { x.intentos++; x.error = e.message; }
+        if (x && !esGeneral(e)) {   // solo falla este clip: se aparta un rato y se sigue con los demás
+          x.desde = Date.now() + ESPERAS[Math.min(x.intentos, ESPERAS.length) - 1];
+          log(`  No se pudo subir el clip ${id} (${e.message}). Se volverá a intentar.`);
+          continue;
+        }
+        const espera = ESPERAS[Math.min(fallos++, ESPERAS.length - 1)];
+        status.ok = false; status.msg = e.message;
+        log(`  Internet: se cortó (${e.message}). Se vuelve a intentar en ${Math.round(espera / 1000)} s.`);
+        await dormir(espera);
+      }
+    }
+  }
+
+  function empezar() {
+    for (const id of archivos.ids()) if (!vencido(id) && (!enInternet(id) || faltaVertical(id))) encolar(id);
+    if (cola.size) log(`  Internet: ${cola.size} clips pendientes de subir.`);
+    limpiar = true;
+    setInterval(() => { limpiar = true; despertar(); }, 60 * 60e3);
+    trabajar();
+  }
+
+  // Cómo va un clip, para la pantalla.
+  function estado(id) {
+    const e = entrada(id);
+    if (e && e.pub !== false) return { estado: 'lista', url: clipUrl(e.slug, id) };
+    const x = cola.get(id);
+    if (!x) return { estado: 'no' };
+    return { estado: 'pendiente', pct: x.t.total ? Math.min(99, Math.floor((x.t.enviado || 0) / x.t.total * 100)) : 0, fallo: x.intentos > 0 || !status.ok };
+  }
+  const info = () => ({ ...status, pendientes: [...cola.keys()].filter(id => !enInternet(id)).length });
 
   async function removeFiles(paths) {
     for (let i = 0; i < paths.length; i += 100) {
       const r = await request(cfg, 'DELETE', `/storage/v1/object/${BUCKET}`, JSON.stringify({ prefixes: paths.slice(i, i + 100) }), { 'Content-Type': 'application/json' });
-      if (r.status >= 300) throw new Error(`borrado rechazado (${r.status})`);
+      if (r.status >= 300) throw new Rechazo(r.status, `borrado rechazado (${r.status})`);
     }
   }
 
@@ -118,7 +286,7 @@ function createNube({ root, log = console.log }) {
     const all = [];
     for (;;) {
       const r = await request(cfg, 'POST', `/storage/v1/object/list/${BUCKET}`, JSON.stringify({ prefix, limit: 1000, offset: all.length, sortBy: { column: 'name', order: 'asc' } }), { 'Content-Type': 'application/json' });
-      if (r.status >= 300) throw new Error(`no se pudo ver la lista de clips (${r.status})`);
+      if (r.status >= 300) throw new Rechazo(r.status, `no se pudo ver la lista de clips (${r.status})`);
       const page = JSON.parse(r.text);
       all.push(...page);
       if (page.length < 1000) return all;
@@ -161,7 +329,7 @@ function createNube({ root, log = console.log }) {
     log(`  Internet: borrados ${old.length} clips de más de ${cfg.dias} días.`);
   }
 
-  return { cfg, ensureBucket, upload, uploadVertical, cleanOld, pistaUrl, status: { ok: false, msg: 'conectando…' } };
+  return { cfg, empezar, encolar, estado, info, pistaUrl };
 }
 
 module.exports = { createNube };

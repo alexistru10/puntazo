@@ -338,7 +338,7 @@ function createCamara({ root, log = console.log }) {
     return true;
   }
 
-  return { atender };
+  return { atender, permitido };
 }
 
 module.exports = { createCamara, leerDireccion };
