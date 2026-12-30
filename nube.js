@@ -85,7 +85,7 @@ function request(cfg, method, urlPath, body, headers = {}, onSent) {
   });
 }
 
-// "archivos" dice dónde está cada clip en esta computadora: { clip(id), vertical(id), info(id), ids() }
+// "archivos" dice dónde está cada clip en esta computadora: { clip(id), vertical(id), mini(id), info(id), ids() }
 function createNube({ root, archivos, log = console.log }) {
   const cfg = readConfig(path.join(root, 'puntazo-config.txt'));
   if (cfg.error) return { error: cfg.error };
@@ -111,8 +111,10 @@ function createNube({ root, archivos, log = console.log }) {
   // index.json de cada pista: lo que lee la página pública para mostrar los clips.
   async function publishIndex(slug) {
     const list = entries.filter(e => e.slug === slug).sort((a, b) => (a.id < b.id ? 1 : -1))
-      .map(({ id, pista, club, name, v, at }) => ({ id, pista, club, name, at, path: `${slug}/${id}.mp4`, ...(v ? { vertical: `${slug}/${id}_v.mp4` } : {}) }));
-    await putFile(`${slug}/index.json`, JSON.stringify({ actualizado: new Date().toISOString(), clips: list }), 'application/json');
+      .map(({ id, pista, club, name, v, m, at }) => ({ id, pista, club, name, at, path: `${slug}/${id}.mp4`, ...(v ? { vertical: `${slug}/${id}_v.mp4` } : {}), ...(m ? { mini: `${slug}/${id}.jpg` } : {}) }));
+    // Los que aún esperan en la cola, para que el móvil avise de que faltan.
+    const subiendo = [...cola.keys()].filter(id => !entrada(id) && existe(archivos.clip(id)) && archivos.info(id).slug === slug).length;
+    await putFile(`${slug}/index.json`, JSON.stringify({ actualizado: new Date().toISOString(), subiendo, clips: list }), 'application/json');
   }
 
   // Sube un vídeo por trozos (protocolo TUS). "t" guarda por dónde iba, para seguir ahí después de un corte.
@@ -174,17 +176,26 @@ function createNube({ root, archivos, log = console.log }) {
   // En internet de verdad: el vídeo subido y apuntado en la lista que lee la página pública.
   const enInternet = id => { const e = entrada(id); return !!e && e.pub !== false; };
   const faltaVertical = id => { const e = entrada(id); return !!e && !e.v && existe(archivos.vertical(id)); };
+  const faltaMini = id => { const e = entrada(id); return !!e && !e.m && !sinMini.has(id) && existe(archivos.mini(id)); };
+  const sinMini = new Set();   // miniaturas rechazadas: no se insiste
   const vencido = id => {
     const m = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(id);
     return !m || new Date(m[1], m[2] - 1, m[3], m[4], m[5], m[6]).getTime() < Date.now() - cfg.dias * 864e5;
   };
 
-  // Primero los clips normales (hay jugadores esperando el QR) y después los verticales. El más nuevo, antes.
+  // Primero los clips normales (hay jugadores esperando el QR), después las miniaturas que falten y al final los verticales. El más nuevo, antes.
   function siguiente() {
     const listos = [...cola.keys()].filter(id => cola.get(id).desde <= Date.now()).sort().reverse();
-    return listos.find(id => !enInternet(id)) || listos[0];
+    return listos.find(id => !enInternet(id)) || listos.find(faltaMini) || listos[0];
   }
   const hayUrgente = () => { const id = siguiente(); return !!id && !enInternet(id); };
+
+  // La miniatura es un extra: si Supabase la rechaza, el clip sale sin ella.
+  async function subirMini(e) {
+    if (!faltaMini(e.id)) return;
+    try { await putFile(`${e.slug}/${e.id}.jpg`, await fs.promises.readFile(archivos.mini(e.id)), 'image/jpeg'); e.m = true; }
+    catch (err) { if (esGeneral(err)) throw err; sinMini.add(e.id); }
+  }
 
   async function subir(id) {
     const x = cola.get(id), info = archivos.info(id);
@@ -196,9 +207,14 @@ function createNube({ root, archivos, log = console.log }) {
         e = { id, slug: info.slug, pista: info.pista, club: info.club, name: info.name, at: Date.now(), pub: false };
         entries.push(e); saveIndex();
       }
+      await subirMini(e);
       await publishIndex(e.slug);
       delete e.pub; saveIndex();
       log(`  Subido a internet: ${clipUrl(e.slug, id)}`);
+    } else if (faltaMini(id)) {
+      const e = entrada(id);
+      await subirMini(e);
+      if (e.m) { try { await publishIndex(e.slug); } catch (err) { delete e.m; throw err; } saveIndex(); }
     } else if (faltaVertical(id)) {
       const e = entrada(id);
       if (!await putVideo(`${e.slug}/${id}_v.mp4`, archivos.vertical(id), x.tv, hayUrgente)) return;
@@ -208,7 +224,7 @@ function createNube({ root, archivos, log = console.log }) {
       log('  Versión vertical subida a internet.');
     }
     x.intentos = 0; x.error = '';
-    if (enInternet(id) && !faltaVertical(id)) cola.delete(id);
+    if (enInternet(id) && !faltaVertical(id) && !faltaMini(id)) cola.delete(id);
   }
 
   let despertar = () => {}, preparado = false, fallos = 0, limpiar = false, revisado = 0;
@@ -258,7 +274,7 @@ function createNube({ root, archivos, log = console.log }) {
   }
 
   function empezar() {
-    for (const id of archivos.ids()) if (!vencido(id) && (!enInternet(id) || faltaVertical(id))) encolar(id);
+    for (const id of archivos.ids()) if (!vencido(id) && (!enInternet(id) || faltaVertical(id) || faltaMini(id))) encolar(id);
     if (cola.size) log(`  Internet: ${cola.size} clips pendientes de subir.`);
     limpiar = true;
     setInterval(() => { limpiar = true; despertar(); }, 60 * 60e3);
@@ -298,12 +314,12 @@ function createNube({ root, archivos, log = console.log }) {
     let total = 0;
     for (const { name: slug } of (await listFolder('')).filter(f => !f.id && /^[a-z0-9-]{1,40}$/.test(f.name))) {
       const names = (await listFolder(slug))
-        .filter(f => /^\d{8}-\d{6}-\d{3}(_v)?\.mp4$/.test(f.name) && Date.parse(f.created_at) < limit)
+        .filter(f => /^\d{8}-\d{6}-\d{3}(_v\.mp4|\.mp4|\.jpg)$/.test(f.name) && Date.parse(f.created_at) < limit)
         .map(f => f.name);
       if (!names.length) continue;
       await removeFiles(names.map(n => `${slug}/${n}`));
       const gone = new Set(names);
-      total += names.filter(n => !n.endsWith('_v.mp4')).length;
+      total += names.filter(n => /\d\.mp4$/.test(n)).length;
       const r = await request(cfg, 'GET', `/storage/v1/object/${BUCKET}/${slug}/index.json`);
       if (r.status >= 300) continue;
       const index = JSON.parse(r.text);
@@ -322,7 +338,7 @@ function createNube({ root, archivos, log = console.log }) {
   async function cleanKnown(limit) {
     const old = entries.filter(e => e.at < limit);
     if (!old.length) return;
-    await removeFiles(old.flatMap(e => [`${e.slug}/${e.id}.mp4`, ...(e.v ? [`${e.slug}/${e.id}_v.mp4`] : [])]));
+    await removeFiles(old.flatMap(e => [`${e.slug}/${e.id}.mp4`, ...(e.v ? [`${e.slug}/${e.id}_v.mp4`] : []), ...(e.m ? [`${e.slug}/${e.id}.jpg`] : [])]));
     entries = entries.filter(e => e.at >= limit);
     saveIndex();
     for (const slug of new Set(old.map(e => e.slug))) await publishIndex(slug);

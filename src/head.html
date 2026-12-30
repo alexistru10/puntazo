@@ -127,6 +127,9 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
 .info{font-size:14px;color:var(--soft)}
 .aviso{background:#4a3a08;color:#ffe9a8;border-radius:8px;padding:8px 12px;font-size:14px;font-weight:600}
 .aviso:empty{display:none}
+.sonido{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--soft);min-width:0}
+.sonido span{overflow-wrap:anywhere}
+.sonido i{flex:0 0 72px;height:8px;border-radius:4px;background:linear-gradient(var(--ball),var(--ball)) left/var(--n,0%) 100% no-repeat #33475a}
 #discoAviso{margin:0 0 16px;font-size:15px}
 #discoAviso.grave{background:var(--red);color:#fff}
 #limpMsg{color:var(--ink);font-weight:600}
@@ -209,11 +212,13 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
   </div>
 
   <p class="aviso" id="camAviso" role="status"></p>
+  <p class="sonido" id="sonido" hidden><i id="sonBar"></i><span id="sonTxt"></span></p>
   <details id="ajustesBox">
     <summary>Ajustes de la cancha</summary>
     <div class="cfg">
       <label>Nombre de la cancha<input id="cfgPista" maxlength="20"></label>
       <label>Cámara<select id="cfgCam"></select></label>
+      <label id="micBox">Micrófono<select id="cfgMic"></select></label>
     </div>
     <p id="nombreMsg" role="status"></p>
     <button class="btnSec" id="camBuscar" hidden>Ver las cámaras conectadas</button>
