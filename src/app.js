@@ -5,7 +5,6 @@ const CLIP = 50;          // segundos que se guardan al pulsar
 const KEEP = CLIP + 4;    // segundos que se guardan en memoria
 const KEY_EVERY = 1e6;    // un fotograma clave cada segundo (µs)
 const PAUSA = 5;          // segundos de pausa entre un clip y el siguiente (en la misma cancha)
-const BORRAR_HORAS = 24;  // los clips se borran solos pasadas estas horas
 const MAX_CANCHAS = 9;    // una por cada tecla de número
 
 // ---------- Ajustes: el club y sus canchas ----------
@@ -766,6 +765,72 @@ if (!SERVER) {
   $('posterBtn').disabled = true; $('posterBtn').title = 'Abre Puntazo con "Iniciar Puntazo" para usar el QR';
 }
 
+// ---------- Contador de clips, espacio en disco y limpieza ----------
+let registro = null;   // lo último que contó el servidor; null = todavía no se sabe
+const gb = b => b >= 1e9 ? `${(b / 1e9).toFixed(b < 1e10 ? 1 : 0)} GB` : `${Math.round(b / 1e6)} MB`;
+const nClips = n => `${n} clip${n === 1 ? '' : 's'}`;
+const claveDia = d => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+const textoDias = d => d === 0 ? 'No borrar nunca' : `Después de ${d} día${d === 1 ? '' : 's'}`;
+async function leerRegistro(){
+  if (!SERVER) return;
+  try { const r = await fetch('/api/registro'); if (!r.ok) return; registro = await r.json(); } catch(e) { return; }
+  cleanOld(); pintarCuenta(); pintarDisco();
+}
+function pintarCuenta(){
+  const { contador } = registro, hoy = claveDia(new Date());
+  const desde = claveDia(new Date(Date.now() - 29 * 864e5));
+  const dias = Object.keys(contador).filter(d => d >= desde).sort().reverse();
+  // Una columna por cancha: primero las actuales, luego las que ya no están pero tienen clips.
+  const cols = new Map(canchas.map(c => [slugify(c.pista), c.pista]));
+  for (const d of dias) for (const [s, x] of Object.entries(contador[d])) if (!cols.has(s)) cols.set(s, x.pista);
+  const n = (d, s) => ((contador[d] || {})[s] || { n: 0 }).n, suma = d => [...cols.keys()].reduce((a, s) => a + n(d, s), 0);
+  $('cuentaHoy').textContent = `hoy: ${nClips(suma(hoy))}`;
+  if (!dias.length) { $('cuenta').replaceChildren(crear('div', 'empty', 'Aquí se verá cuántos clips se guardan cada día en cada cancha.')); return; }
+  const fila = (nombre, valores, clase) => { const tr = crear('tr', clase); tr.append(crear('th', '', nombre), ...valores.map(v => crear('td', '', String(v)))); return tr; };
+  const t = crear('table'), cab = crear('thead'), cuerpo = crear('tbody'), tr = crear('tr');
+  tr.append(...['Día', ...cols.values(), 'Total'].map(x => crear('th', '', x))); cab.append(tr);
+  for (const d of dias) cuerpo.append(fila(d === hoy ? 'Hoy' : `${+d.slice(6)} ${MESES[d.slice(4, 6) - 1].toLowerCase()}`, [...[...cols.keys()].map(s => n(d, s)), suma(d)]));
+  const totales = [...cols.keys()].map(s => dias.reduce((a, d) => a + n(d, s), 0));
+  cuerpo.append(fila('Últimos 30 días', [...totales, totales.reduce((a, b) => a + b, 0)], 'suma'));
+  t.append(cab, cuerpo); $('cuenta').replaceChildren(t);
+}
+function pintarDisco(){
+  const e = registro.espacio, sel = $('limpDias'), poco = e.nivel === 'poco' || e.nivel === 'muy poco';
+  $('discoAviso').textContent = !poco ? '' : `Queda poco espacio en esta computadora: ${gb(e.libre)} libres, caben unos ${nClips(e.caben)} más. `
+    + (registro.dias > 0 ? 'Elige menos días en "Ajustes del club" o libera espacio.' : 'Elige en "Ajustes del club" cuándo borrar los clips viejos, o libera espacio.');
+  $('discoAviso').classList.toggle('grave', e.nivel === 'muy poco');
+  $('discoTxt').textContent = `La carpeta "clips" tiene ${nClips(e.clips)} (${gb(e.bytes)}).` + (e.libre === null ? '' : ` Quedan ${gb(e.libre)} libres de ${gb(e.total)}.`);
+  if (!$('limpOk').hidden) return;   // se está eligiendo: no se cambia lo elegido
+  const ops = registro.opciones.map(d => { const o = crear('option', '', textoDias(d)); o.value = d; return o; });
+  if (registro.dias === null) { const o = crear('option', '', 'Sin elegir (no se borra nada)'); o.value = ''; ops.unshift(o); }
+  if (document.activeElement !== sel) { sel.replaceChildren(...ops); sel.value = registro.dias === null ? '' : registro.dias; }
+}
+let limpTurno = 0;
+$('limpDias').onchange = async e => {
+  const v = e.target.value, turno = ++limpTurno; e.target.blur();
+  $('limpOk').hidden = true; $('limpMsg').textContent = '';
+  if (v === '' || Number(v) === registro.dias) { pintarDisco(); return; }
+  try {
+    const r = await fetch('/api/limpieza?dias=' + v), j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    if (turno !== limpTurno) return;
+    $('limpMsg').textContent = v === '0' ? 'Los clips no se borrarán nunca solos.'
+      : j.clips ? `Al guardar se borrarán ahora ${nClips(j.clips)} (${gb(j.bytes)}) de la carpeta "clips" y de esta página. No se pueden recuperar.`
+      : 'Ahora mismo no se borra ningún clip. Se borrarán solos cuando cumplan esos días.';
+    $('limpOk').textContent = v !== '0' && j.clips ? `Sí, borrar ${nClips(j.clips)} y guardar` : 'Guardar'; $('limpOk').hidden = false;
+  } catch(x) { if (turno === limpTurno) { $('limpMsg').textContent = 'No se pudo cambiar. ¿Está abierta la ventana negra?'; pintarDisco(); } }
+};
+$('limpOk').onclick = async () => {
+  $('limpOk').disabled = true;
+  try {
+    const r = await fetch('/api/limpieza', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ dias: Number($('limpDias').value) }) });
+    if (!r.ok) throw new Error((await r.json()).error);
+    $('limpOk').hidden = true; $('limpMsg').textContent = 'Guardado.'; await leerRegistro(); pintar();
+  } catch(x) { $('limpMsg').textContent = 'No se pudo guardar. ¿Está abierta la ventana negra?'; }
+  $('limpOk').disabled = false;
+};
+leerRegistro(); setInterval(leerRegistro, 60000);
+
 // ---------- Cartel con el QR fijo de la cancha (para imprimir) ----------
 $('posterBtn').onclick = async () => {
   const c = activa;
@@ -790,7 +855,7 @@ async function upload(c){
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
     c.remote = j.url; c.nube = !!j.nube; c.sid = j.id;
-    persist(c); render(c.cancha); pintar();
+    persist(c); render(c.cancha); pintar(); leerRegistro();
     // El QR sale solo si no tapa el de otra cancha ni interrumpe a quien está viendo otra.
     const estorba = qrDe && qrDe.cancha !== c.cancha;
     if ((!activa || activa.id === c.cancha) && !estorba) showQR(c); else toast(`${c.pista}: QR listo`);
@@ -973,9 +1038,10 @@ openDB().then(d => {
     cleanOld(); render(); pintar();
   };
 });
-// Borrado automático: los clips con más de BORRAR_HORAS horas desaparecen solos.
+// Los clips viejos desaparecen de aquí solo si se eligieron los días en "Ajustes del club".
 function cleanOld(){
-  const limit = Date.now() - BORRAR_HORAS*3600e3;
+  if (!registro || !(registro.dias > 0)) return;
+  const limit = Date.now() - registro.dias*864e5;
   const old = clips.filter(c => c.id < limit);
   if (!old.length) return;
   for (const c of old) { if (c.url) URL.revokeObjectURL(c.url); if (db) try { store('readwrite').delete(c.id); } catch(e){} }

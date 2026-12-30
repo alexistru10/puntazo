@@ -127,6 +127,18 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
 .info{font-size:14px;color:var(--soft)}
 .aviso{background:#4a3a08;color:#ffe9a8;border-radius:8px;padding:8px 12px;font-size:14px;font-weight:600}
 .aviso:empty{display:none}
+#discoAviso{margin:0 0 16px;font-size:15px}
+#discoAviso.grave{background:var(--red);color:#fff}
+#limpMsg{color:var(--ink);font-weight:600}
+#limpOk{margin-top:0}
+.cuenta{overflow-x:auto}
+.cuenta table{border-collapse:collapse;width:100%;background:var(--panel);border-radius:14px;overflow:hidden;font-variant-numeric:tabular-nums}
+.cuenta th,.cuenta td{padding:10px 16px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+.cuenta th:first-child,.cuenta td:first-child{text-align:left}
+.cuenta thead th{color:var(--soft);font-weight:600;font-size:14px}
+.cuenta tbody th{font-weight:600}
+.cuenta tr:last-child>*{border-bottom:0}
+.cuenta .suma>*{color:var(--ball);font-weight:600}
 #camAviso{margin:12px 0 0;font-size:15px}
 .pbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:6px}
 .pbtns button,.btnTer{font:600 15px Inter,sans-serif;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer}
@@ -158,13 +170,19 @@ h2 span{font:400 14px Inter,sans-serif;font-style:normal;text-transform:none;col
   <div class="warn" id="modeWarn" hidden>Así no sale el QR para el móvil. Cierra esta pestaña y abre Puntazo con doble clic en <b>Iniciar Puntazo.bat</b> (o, si ya lo tienes abierto, entra en <a href="http://localhost:8080">localhost:8080</a>).</div>
 
   <section id="panel">
+  <p class="aviso" id="discoAviso" role="status"></p>
     <div class="cab"><h2>Canchas</h2><button class="btnSec" id="todas">Encender las cámaras</button></div>
     <div class="panel" id="panelLista"></div>
     <div class="pie"><button class="btnTer" id="agregar">+ Agregar cancha</button></div>
-    <details>
+    <h2 id="cuentaTit">Clips por día <span id="cuentaHoy"></span></h2>
+    <div class="cuenta" id="cuenta"></div>
+    <details id="clubBox">
       <summary>Ajustes del club</summary>
       <div class="cfg"><label>Nombre del club<input id="cfgClub" maxlength="32"></label></div>
-      <p>Los clips se borran solos a las 24 horas, aquí y en la carpeta "clips".</p>
+      <div class="cfg"><label>Borrar solos los clips viejos<select id="limpDias"></select></label></div>
+      <p id="limpMsg" role="status"></p>
+      <button class="btnSec" id="limpOk" hidden>Guardar</button>
+      <p id="discoTxt"></p>
       <p>Puntazo graba mientras esta pestaña esté abierta. Puedes usar otras ventanas, pero no cierres esta.</p>
     </details>
   </section>

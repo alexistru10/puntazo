@@ -10,11 +10,11 @@ const PORT = Number(process.env.PORT) || 8080;
 const ROOT = __dirname;
 const CLIPS = path.join(ROOT, 'clips');
 const MAX_BYTES = 300 * 1024 * 1024;
-const BORRAR_HORAS = Number(process.env.PUNTAZO_HORAS) || 24;   // los clips se borran solos pasadas estas horas
 fs.mkdirSync(CLIPS, { recursive: true });
 const nubeOrError = require('./nube').createNube({ root: ROOT });
 const nube = nubeOrError.error ? null : nubeOrError;   // null si no hay internet configurado
 const camara = require('./camara').createCamara({ root: ROOT });   // cámara IP (de red)
+const registro = require('./registro').createRegistro({ root: ROOT, clips: CLIPS });   // contador, espacio y limpieza
 const nubeStatus = nube ? nube.status : { ok: false, msg: nubeOrError.error };
 
 // La IP de esta computadora en la WiFi (evita adaptadores virtuales).
@@ -188,6 +188,7 @@ function saveClip(req, res) {
     fs.rename(tmp, fileOf(id), err => {
       if (err) return send(res, 500, 'application/json', '{"error":"save"}');
       fs.writeFileSync(infoOf(id), JSON.stringify({ name: niceName, pista, club, slug: slugify(pista) }));
+      registro.contar(id, { pista, slug: slugify(pista) });
       console.log(`Clip guardado${pista ? ` (${pista})` : ''}: clips/puntazo_${id}.mp4 (${(size / 1e6).toFixed(1)} MB)`);
       const local = `${BASE}/c/${id}`;
       if (!nube) return send(res, 200, 'application/json', JSON.stringify({ id, url: local }));
@@ -232,6 +233,7 @@ const server = http.createServer((req, res) => {
     return fs.readFile(path.join(ROOT, 'index.html'), (err, buf) => err ? send(res, 500, 'text/plain', 'Falta index.html') : send(res, 200, 'text/html; charset=utf-8', buf));
   }
   if (camara.atender(req, res, url)) return;
+  if (registro.atender(req, res, url, camara.permitido)) return;
   if (req.method === 'GET' && p === '/api/info') return send(res, 200, 'application/json', JSON.stringify({ base: BASE, nube: nubeStatus }));
   if (req.method === 'POST' && p === '/api/clips') return saveClip(req, res);
   if (req.method === 'GET' && p === '/api/pista-url') {
@@ -249,21 +251,10 @@ const server = http.createServer((req, res) => {
   send(res, 404, 'text/plain; charset=utf-8', 'No encontrado');
 });
 
-// Borrado automático de clips viejos (al arrancar y cada 30 minutos).
-function cleanOld() {
-  const limit = Date.now() - BORRAR_HORAS * 3600e3;
-  fs.readdir(CLIPS, (err, files) => {
-    if (err) return;
-    for (const f of files) {
-      const full = path.join(CLIPS, f);
-      fs.stat(full, (e, st) => {
-        if (!e && st.isFile() && f !== 'nube.json' && st.mtimeMs < limit) fs.unlink(full, () => console.log(`Clip borrado por antiguo: ${f}`));
-      });
-    }
-  });
-}
-cleanOld();
-setInterval(cleanOld, 30 * 60e3);
+// Limpieza de clips viejos (al arrancar y cada 30 minutos). No borra nada si no se han elegido los días.
+const limpiar = () => registro.limpiar().catch(e => console.log(`  No se pudo hacer la limpieza (${e.message}).`));
+limpiar();
+setInterval(limpiar, 30 * 60e3);
 if (nube) {
   const cleanNube = () => nube.cleanOld().catch(e => console.log(`  Internet: no se pudo borrar lo viejo (${e.message})`));
   nube.ensureBucket().then(() => { nubeStatus.ok = true; nubeStatus.msg = 'conectado'; console.log('  Internet: conectado. Los QR funcionan desde cualquier sitio.'); cleanNube(); })
@@ -293,7 +284,8 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`  Los móviles usarán:   ${BASE}`);
   const others = lanIPs().slice(1).map(x => x.ip);
   if (others.length) console.log(`  (otras IP posibles: ${others.join(', ')})`);
-  console.log(`  Los clips se borran solos a las ${BORRAR_HORAS} horas.`);
+  const dias = registro.dias();
+  console.log(dias ? `  Los clips se borran solos a los ${dias} día${dias > 1 ? 's' : ''}.` : '  Los clips no se borran solos (se elige en "Ajustes del club").');
   console.log('  No cierres esta ventana mientras uses Puntazo.');
   console.log('');
   if (process.platform === 'win32' && !process.env.PUNTAZO_NO_OPEN) openBrowser(`http://localhost:${PORT}`);

@@ -1,5 +1,7 @@
 clips/
 puntazo-config.txt
 camara.json
+contador.json*
+limpieza.json*
 ffmpeg.exe
 ffmpeg.exe.part
