@@ -739,7 +739,7 @@ function addClip(cancha, blob, secs){
 }
 function persist(c){
   if (!db || !clips.includes(c)) return;
-  try { store('readwrite').put({id: c.id, cancha: c.cancha, date: c.date, secs: c.secs, blob: c.blob, club: c.club, pista: c.pista, remote: c.remote, nube: c.nube, sid: c.sid, vblob: c.vblob}); } catch(e){}
+  try { store('readwrite').put({id: c.id, cancha: c.cancha, date: c.date, secs: c.secs, blob: c.blob, club: c.club, pista: c.pista, remote: c.remote, nube: c.nube, sid: c.sid, pend: c.pend, vblob: c.vblob}); } catch(e){}
 }
 
 // ---------- Compartir por QR (solo si se abrió con "Iniciar Puntazo") ----------
@@ -754,7 +754,7 @@ async function nubeInfo(){
     $('mode').textContent = n.ok
       ? 'Internet: conectado. Los QR funcionan desde cualquier sitio, también con datos móviles.'
       : wait ? 'Internet: conectando… (tarda unos segundos al abrir Puntazo)'
-      : `Internet: NO conectado (${n.msg || 'sin configurar'}). Los QR solo funcionan con el móvil en la misma WiFi.`;
+      : `Internet: NO conectado (${n.msg || 'sin configurar'}). Se vuelve a intentar solo.${n.pendientes ? ` Clips esperando para subir: ${n.pendientes}.` : ''} Mientras tanto, los QR solo funcionan con el móvil en la misma WiFi.`;
     $('mode').style.color = n.ok || wait ? '' : '#ffb4b4';
     if (wait) setTimeout(nubeInfo, 2000);
   } catch (e) {}
@@ -854,21 +854,60 @@ async function upload(c){
     const r = await fetch('/api/clips', { method: 'POST', headers: {'Content-Type': 'video/mp4', 'X-Puntazo-Name': encodeURIComponent(fileName(c)), 'X-Puntazo-Pista': encodeURIComponent(c.pista || ''), 'X-Puntazo-Club': encodeURIComponent(c.club || '')}, body: c.blob });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
-    c.remote = j.url; c.nube = !!j.nube; c.sid = j.id;
+    c.remote = j.url; c.nube = !!j.nube; c.sid = j.id; c.pend = !!j.pendiente;
     persist(c); render(c.cancha); pintar(); leerRegistro();
-    // El QR sale solo si no tapa el de otra cancha ni interrumpe a quien está viendo otra.
-    const estorba = qrDe && qrDe.cancha !== c.cancha;
-    if ((!activa || activa.id === c.cancha) && !estorba) showQR(c); else toast(`${c.pista}: QR listo`);
+    if (c.pend) { c.nuevo = true; vigilar(); } else anunciar(c);   // con internet, el QR sale al terminar la subida
   } catch (e) {
     console.error(e); toast(`${c.pista}: no se pudo preparar el QR. ¿Está abierta la ventana negra?`);
   }
 }
 
+// El QR sale solo si no tapa el de otra cancha, no interrumpe a quien está viendo otra y no hay uno más nuevo.
+function anunciar(c){
+  const estorba = (qrDe && qrDe !== c && (qrDe.cancha !== c.cancha || qrDe.id > c.id)) || $('poster').classList.contains('show');
+  if ((!activa || activa.id === c.cancha) && !estorba) showQR(c); else toast(`${c.pista}: QR listo`);
+}
+
+// Sigue la subida de los clips que aún no están en internet y cambia su QR cuando llegan.
+let vigilando = false;
+const esperandoSubir = () => clips.filter(c => c.pend && c.sid);
+async function vigilar(){
+  if (vigilando || !SERVER) return;
+  vigilando = true;
+  for (let lista; (lista = esperandoSubir()).length; await new Promise(r => setTimeout(r, 2000))) {
+    let j;
+    try { const r = await fetch('/api/nube?ids=' + lista.slice(0, 200).map(c => c.sid)); if (!r.ok) continue; j = await r.json(); } catch (e) { continue; }
+    for (const c of lista) {
+      const n = j[c.sid];
+      if (!n) continue;
+      if (n.estado === 'pendiente') {
+        c.pct = n.pct; c.fallo = n.fallo; textoQR(c);
+        if (n.fallo && c.nuevo && !c.wifi) { c.wifi = true; anunciar(c); nubeInfo(); }   // sin internet: de momento, el QR de la WiFi
+        continue;
+      }
+      c.pend = false;
+      if (n.estado === 'lista') { c.remote = n.url; c.nube = true; }
+      persist(c); textoQR(c); pintar(); nubeInfo();
+      if (qrDe === c) showQR(c); else if (c.nube && c.nuevo) anunciar(c);
+      c.nuevo = false;
+    }
+  }
+  vigilando = false;
+}
+function textoQR(c){
+  if (c.qb) c.qb.textContent = !c.pend ? 'QR' : c.fallo ? 'QR (WiFi)' : `Subiendo ${c.pct || 0} %`;
+  if (qrDe === c) $('qrHint').textContent = pistaQR(c);
+}
+const pistaQR = c => c.nube ? 'Escanea con la cámara del móvil'
+  : !c.pend ? 'Escanea con la cámara del móvil (misma WiFi)'
+  : c.fallo ? 'Este QR solo sirve en la misma WiFi. Internet falló y se vuelve a intentar solo.'
+  : `Este QR solo sirve en la misma WiFi. El de internet sale aquí al terminar de subir (${c.pct || 0} %).`;
+
 let qrTimer = null, qrDe = null;   // qrDe: el clip cuyo QR se está mostrando
 function showQR(c){
   qrDe = c;
   $('qrPista').textContent = `${c.pista || ''} · ${hhmmss(new Date(c.date))}`;
-  $('qrHint').textContent = c.nube ? 'Escanea con la cámara del móvil' : 'Escanea con la cámara del móvil (misma WiFi)';
+  $('qrHint').textContent = pistaQR(c);
   const q = qrcode(0, 'M'); q.addData(c.remote); q.make();
   const img = new Image(); img.alt = 'Código QR para descargar el clip'; img.src = q.createDataURL(8, 2);
   $('qrCode').replaceChildren(img);
@@ -1023,7 +1062,7 @@ function render(de){
     } else if (c.vbusy) {
       const vb = document.createElement('span'); vb.className = 'vbusy'; vb.textContent = 'Vertical…'; a.append(vb);
     }
-    if (c.remote) { const qb = document.createElement('button'); qb.className = 'qrb'; qb.textContent = 'QR'; qb.onclick = () => showQR(c); a.append(qb); }
+    if (c.remote) { const qb = document.createElement('button'); qb.className = 'qrb'; qb.onclick = () => showQR(c); a.append(qb); c.qb = qb; textoQR(c); }
     a.append(del); b.append(m, a); el.append(v, b); box.append(el);
   });
 }
@@ -1035,7 +1074,9 @@ openDB().then(d => {
   q.onsuccess = () => {
     const ya = new Set(clips.map(c => c.id));
     clips = [...clips, ...q.result.filter(c => !ya.has(c.id)).map(c => ({ ...c, cancha: c.cancha || 'c1' }))].sort((a,b) => b.id - a.id);
-    cleanOld(); render(); pintar();
+    // Clips de hasta 2 días que se quedaron sin subir, también los de versiones anteriores.
+    for (const c of clips) if (c.sid && !c.nube && c.pend === undefined) c.pend = true;
+    cleanOld(); render(); pintar(); vigilar();
   };
 });
 // Los clips viejos desaparecen de aquí solo si se eligieron los días en "Ajustes del club".

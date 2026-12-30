@@ -11,11 +11,8 @@ const ROOT = __dirname;
 const CLIPS = path.join(ROOT, 'clips');
 const MAX_BYTES = 300 * 1024 * 1024;
 fs.mkdirSync(CLIPS, { recursive: true });
-const nubeOrError = require('./nube').createNube({ root: ROOT });
-const nube = nubeOrError.error ? null : nubeOrError;   // null si no hay internet configurado
 const camara = require('./camara').createCamara({ root: ROOT });   // cámara IP (de red)
 const registro = require('./registro').createRegistro({ root: ROOT, clips: CLIPS });   // contador, espacio y limpieza
-const nubeStatus = nube ? nube.status : { ok: false, msg: nubeOrError.error };
 
 // La IP de esta computadora en la WiFi (evita adaptadores virtuales).
 function lanIPs() {
@@ -115,15 +112,25 @@ ${IOS_TIP}
 ${slug ? `<a class="sec" href="/p/${esc(slug)}">Ver todos los clips de hoy de ${esc(info.pista || 'esta cancha')}</a>` : ''}`);
 }
 
+// ids de los clips que hay en la carpeta
+function clipIds() {
+  let files = [];
+  try { files = fs.readdirSync(CLIPS); } catch (e) {}
+  return files.map(f => (/^puntazo_([0-9]{8}-[0-9]{6}-[0-9]{3})\.mp4$/.exec(f) || [])[1]).filter(Boolean);
+}
+const nubeOrError = require('./nube').createNube({ root: ROOT, archivos: {
+  clip: fileOf, vertical: vertOf, ids: clipIds,
+  info: id => { const i = infoRead(id); return { ...i, slug: i.slug || slugify(i.pista) }; },
+} });
+const nube = nubeOrError.error ? null : nubeOrError;   // null si no hay internet configurado
+const nubeStatus = () => nube ? nube.info() : { ok: false, msg: nubeOrError.error };
+
 // Clips de hoy de una pista (la del QR fijo impreso en cada pista).
 function clipsOfToday(slug) {
   const t = new Date(), p = n => String(n).padStart(2, '0');
   const today = `${t.getFullYear()}${p(t.getMonth() + 1)}${p(t.getDate())}`;
-  let files = [];
-  try { files = fs.readdirSync(CLIPS); } catch (e) {}
-  return files
-    .map(f => (/^puntazo_([0-9]{8}-[0-9]{6}-[0-9]{3})\.mp4$/.exec(f) || [])[1])
-    .filter(id => id && id.startsWith(today) && infoRead(id).slug === slug)
+  return clipIds()
+    .filter(id => id.startsWith(today) && infoRead(id).slug === slug)
     .sort().reverse().slice(0, 40);
 }
 function pistaPage(slug) {
@@ -191,17 +198,9 @@ function saveClip(req, res) {
       registro.contar(id, { pista, slug: slugify(pista) });
       console.log(`Clip guardado${pista ? ` (${pista})` : ''}: clips/puntazo_${id}.mp4 (${(size / 1e6).toFixed(1)} MB)`);
       const local = `${BASE}/c/${id}`;
-      if (!nube) return send(res, 200, 'application/json', JSON.stringify({ id, url: local }));
-      const info = infoRead(id);
-      nube.upload(id, fileOf(id), info).then(url => {
-        console.log(`  Subido a internet: ${url}`);
-        nubeStatus.ok = true; nubeStatus.msg = 'conectado';
-        send(res, 200, 'application/json', JSON.stringify({ id, url, nube: true }));
-      }).catch(e => {
-        console.log(`  No se pudo subir a internet (${e.message}). El QR usará la WiFi.`);
-        nubeStatus.ok = false; nubeStatus.msg = `falló la subida: ${e.message}`;
-        send(res, 200, 'application/json', JSON.stringify({ id, url: local, nube: false }));
-      });
+      // La subida a internet sigue sola en segundo plano; la app pregunta cómo va en /api/nube.
+      if (nube) nube.encolar(id);
+      send(res, 200, 'application/json', JSON.stringify({ id, url: local, nube: false, pendiente: !!nube }));
     });
   });
   out.on('error', () => { if (!failed) { failed = true; send(res, 500, 'application/json', '{"error":"save"}'); } });
@@ -218,10 +217,8 @@ function saveVertical(req, res, id) {
     fs.rename(tmp, vertOf(id), err => {
       if (err) return send(res, 500, 'application/json', '{}');
       console.log(`  Versión vertical lista: clips/puntazo_${id}_v.mp4`);
-      if (!nube) return send(res, 200, 'application/json', '{"ok":true}');
-      nube.uploadVertical(id, vertOf(id), infoRead(id))
-        .then(() => { console.log('  Versión vertical subida a internet.'); send(res, 200, 'application/json', '{"ok":true}'); })
-        .catch(e => { console.log(`  No se pudo subir la versión vertical (${e.message}).`); send(res, 200, 'application/json', '{"ok":false}'); });
+      if (nube) nube.encolar(id);
+      send(res, 200, 'application/json', '{"ok":true}');
     });
   });
 }
@@ -234,7 +231,12 @@ const server = http.createServer((req, res) => {
   }
   if (camara.atender(req, res, url)) return;
   if (registro.atender(req, res, url, camara.permitido)) return;
-  if (req.method === 'GET' && p === '/api/info') return send(res, 200, 'application/json', JSON.stringify({ base: BASE, nube: nubeStatus }));
+  if (req.method === 'GET' && p === '/api/info') return send(res, 200, 'application/json', JSON.stringify({ base: BASE, nube: nubeStatus() }));
+  // Cómo va la subida de unos clips: { id: { estado: 'lista' | 'pendiente' | 'no', url, pct, fallo } }
+  if (req.method === 'GET' && p === '/api/nube') {
+    const ids = (url.searchParams.get('ids') || '').split(',').filter(validId).slice(0, 200);
+    return send(res, 200, 'application/json', JSON.stringify(Object.fromEntries(ids.map(id => [id, nube ? nube.estado(id) : { estado: 'no' }]))));
+  }
   if (req.method === 'POST' && p === '/api/clips') return saveClip(req, res);
   if (req.method === 'GET' && p === '/api/pista-url') {
     const slug = slugify(url.searchParams.get('pista'));
@@ -255,14 +257,8 @@ const server = http.createServer((req, res) => {
 const limpiar = () => registro.limpiar().catch(e => console.log(`  No se pudo hacer la limpieza (${e.message}).`));
 limpiar();
 setInterval(limpiar, 30 * 60e3);
-if (nube) {
-  const cleanNube = () => nube.cleanOld().catch(e => console.log(`  Internet: no se pudo borrar lo viejo (${e.message})`));
-  nube.ensureBucket().then(() => { nubeStatus.ok = true; nubeStatus.msg = 'conectado'; console.log('  Internet: conectado. Los QR funcionan desde cualquier sitio.'); cleanNube(); })
-    .catch(e => { nubeStatus.ok = false; nubeStatus.msg = e.message; console.log(`  Internet: NO conectado (${e.message}). Revisa puntazo-config.txt.`); });
-  setInterval(cleanNube, 60 * 60e3);
-} else {
-  console.log(`  Internet: no activado (${nubeStatus.msg}). Los QR solo funcionan en la misma WiFi.`);
-}
+if (nube) nube.empezar();
+else console.log(`  Internet: no activado (${nubeStatus().msg}). Los QR solo funcionan en la misma WiFi.`);
 
 // Abre Google Chrome si está instalado; si no, el navegador por defecto.
 function openBrowser(url) {
